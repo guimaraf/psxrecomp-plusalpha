@@ -1772,6 +1772,27 @@ static double        g_host_refresh_max_hz = 0.0;   /* panel maximum (VRR) */
 static constexpr double PSX_FRAME_PERIOD_MS = 1000.0 / 59.94;
 static double        g_guest_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static double        g_frame_period_ms = PSX_FRAME_PERIOD_MS;
+/* PSX_FULLSCREEN_REFRESH: "match" (default: the game's
+ * rate), "desktop" (keep the monitor's rate) or a number in Hz. Presentation
+ * only: it never feeds guest timing. */
+static std::string   g_fullscreen_refresh_cfg = "match";
+static void psx_fullscreen_refresh_prepare(void) {
+    double hz = 0.0;
+    if (g_fullscreen_refresh_cfg == "match" || g_fullscreen_refresh_cfg.empty()) {
+        hz = g_guest_frame_period_ms > 0.0 ? 1000.0 / g_guest_frame_period_ms : 0.0;
+        /* Presentation above the guest's cadence needs the room for it:
+         * frame interpolation names its own rate (0 follows the desktop),
+         * Smooth motion (which needs the render thread) shows one in-between
+         * frame per game frame. */
+        if (g_frame_interpolation)
+            hz = g_frame_interpolation_fps > 0 ? (double)g_frame_interpolation_fps : 0.0;
+        else if (g_frame_generation && g_render_thread)
+            hz *= 2.0;
+    }
+    else if (g_fullscreen_refresh_cfg != "desktop")
+        hz = std::atof(g_fullscreen_refresh_cfg.c_str());
+    s_window_fullscreen.match_refresh_hz = (hz >= 30.0 && hz <= 1000.0) ? hz : 0.0;
+}
 static int           g_host_refresh_display_idx = -2;
 static uint64_t      g_host_refresh_last_probe_ms = 0;
 static bool          g_mod_native_vblank_rate = false;
@@ -4240,6 +4261,7 @@ static void teardown_game_session_keep_lobby(void) {
     if (sdl_texture) { SDL_DestroyTexture(sdl_texture); sdl_texture = nullptr; }
     sdl_texture_width = sdl_texture_height = 0;
     if (sdl_renderer) { SDL_DestroyRenderer(sdl_renderer); sdl_renderer = nullptr; }
+    psx_window_fullscreen_release(&s_window_fullscreen);
     if (sdl_window) { SDL_DestroyWindow(sdl_window); sdl_window = nullptr; }
     if (s_headless_gl_window) { SDL_DestroyWindow(s_headless_gl_window); s_headless_gl_window = nullptr; }
     if (sdl_pixel_buf) { std::free(sdl_pixel_buf); sdl_pixel_buf = nullptr; }
@@ -8808,6 +8830,7 @@ static bool drain_host_events() {
                                              (int)mod)) {
                 const int target = s_window_fullscreen.mode ? 0 :
                                    (g_fullscreen ? g_fullscreen : 1);
+                psx_fullscreen_refresh_prepare();
                 if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, target) == 0)
                     host_osd_push(target ? "Fullscreen" : "Windowed", 1500);
                 else
@@ -10232,8 +10255,10 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
         if (m & ~present_only) deferred = PSX_VIDEO_RESTART_NETPLAY;
         m &= present_only;
     }
-    if (m & PSX_VIDEO_LIVE_FULLSCREEN)
+    if (m & PSX_VIDEO_LIVE_FULLSCREEN) {
+        psx_fullscreen_refresh_prepare();
         (void)psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, next->fullscreen);
+    }
     if (m & PSX_VIDEO_LIVE_TEXTURE_FILTER) {
         g_video_texfilter = psx_texture_filter_from_ui(next->texture_filter);
         if (g_mod_texfilter < 0) gr_set_texture_filter(g_video_texfilter);
@@ -10254,6 +10279,9 @@ extern "C" unsigned psx_video_apply_live(const PsxHostVideoSettings *next) {
         g_frame_generation = next->frame_generation ? 1 : 0;
         gl_renderer_set_frame_generation(g_frame_generation);
     }
+    /* The fullscreen rate follows Smooth motion: match again if it changed. */
+    psx_fullscreen_refresh_prepare();
+    psx_window_fullscreen_refresh_update(sdl_window, &s_window_fullscreen);
     /* Persist everything the menu shows, live or not, like the launcher. */
     if (!g_overlay_settings_path.empty()) {
         try {
@@ -10357,6 +10385,8 @@ static int debug_toggle_key(int key, char *out, int cap) {
         const int on = !gl_renderer_frame_generation();
         g_frame_generation = on;
         gl_renderer_set_frame_generation(on);
+        psx_fullscreen_refresh_prepare();
+        psx_window_fullscreen_refresh_update(sdl_window, &s_window_fullscreen);
         std::snprintf(msg, sizeof msg, "Frame generation: %s%s", on ? "on" : "off",
                       on && !g_render_thread ? " (inert: render thread off)" : "");
         break; }
@@ -18690,6 +18720,8 @@ int main(int argc, char** argv) {
      * PSX_FRAME_INTERPOLATION=0/1; PSX_FRAME_INTERPOLATION_FPS=0|90+. */
     if (const char *e = std::getenv("PSX_LOW_LATENCY_INPUT")) g_low_latency_input = atoi(e) ? 1 : 0;
     if (const char *e = std::getenv("PSX_VSYNC"))             g_video_vsync       = atoi(e);
+    if (const char *e = std::getenv("PSX_FULLSCREEN_REFRESH"))
+        if (*e) g_fullscreen_refresh_cfg = e;
     if (const char *e = std::getenv("PSX_SMOOTH_60FPS"))
         psx_smooth_60fps_set(atoi(e) ? 1 : 0);
     if (const char *e = std::getenv("PSX_FRAME_INTERPOLATION"))
@@ -20989,6 +21021,7 @@ session_reboot:
     }
     psx_apply_window_icon(sdl_window, argv[0]);
     s_window_fullscreen = {};
+    psx_fullscreen_refresh_prepare();
     if (psx_window_fullscreen_set(sdl_window, &s_window_fullscreen, g_fullscreen) != 0)
         std::fprintf(stderr, "Fullscreen setup failed: %s\n", SDL_GetError());
 
@@ -21817,6 +21850,7 @@ session_reboot:
     if (g_vk_active) vk_renderer_shutdown();
     SDL_DestroyTexture(sdl_texture);   /* NULL-safe in GL mode */
     SDL_DestroyRenderer(sdl_renderer); /* NULL-safe in GL mode */
+    psx_window_fullscreen_release(&s_window_fullscreen);
     SDL_DestroyWindow(sdl_window);
     SDL_DestroyWindow(s_headless_gl_window);
     s_headless_gl_window = nullptr;

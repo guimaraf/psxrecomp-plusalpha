@@ -642,6 +642,19 @@ a build compiled with Vulkan support. `offer_vulkan` controls launcher
 visibility only; it defaults to false so game projects must explicitly expose
 Vulkan after validating their visuals and stability.
 
+Fullscreen refresh rate (Windows/SDL3, environment only): `PSX_FULLSCREEN_REFRESH=
+match|desktop|<Hz>`, default `match`. In borderless fullscreen `match` switches
+the monitor, at the same resolution, to the mode closest to the game's rate
+(59.94 Hz: the 59 Hz mode, else 60 Hz; never a multiple) and restores the
+desktop rate on leaving fullscreen or exiting; `desktop` leaves it alone. With
+Smooth motion (`frame_generation`) `match` asks for twice the game's rate
+(120 Hz); with frame interpolation it asks for the interpolation rate (0 keeps
+the desktop rate). In exclusive fullscreen the same target is requested as a
+display mode (only a match within 0.2% is accepted), and
+`PSX_EXCLUSIVE_REFRESH_HZ=<Hz>` takes precedence over it. Presentation only:
+guest timing is unchanged. It is not a `game.toml` key: `config_loader.cpp` is
+part of the BIOS emitter fingerprint.
+
 ### Graphics presets (`[quality.low|medium|high|ultra]`)
 
 Optional named presets of supported `[video]` keys (the set is listed in
