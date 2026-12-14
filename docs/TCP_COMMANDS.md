@@ -67,6 +67,7 @@ Columns: **N** = native, **D** = DuckStation oracle.
 | `post_aa` | ✓ |   | `mode` (optional: 0 off, 1 fxaa, 2 fxaa_hq) | Read or set post-process anti-aliasing live (`[video] antialiasing_mode`). Replies `mode`, `passes` (filtered presents so far) and `gpu_us`: the mean pass time since the last query when the run has `PSX_POST_AA_TIME=N` (N passes per present between `glFinish` fences, a measurement mode), else 0 |
 | `hd_textures` | ✓ |   | optional `replacements`, `dump` (0 or 1), `reload` (1) | HD pack root, switches, backend support, replacement count, matched/ready/applied draw counts, queued/pending dumps, composition hits/builds/pixels, GL uploads/evictions, decoded images/evictions/bytes. Optional controls update the configured host pack on the emulation thread; no configured root is an error. Reload retains unchanged upload identities. OpenGL displays replacements; software/Vulkan retain original artwork. Pair with `present_shot` for visual evidence and native VRAM probes for architectural data |
 | `gl_interp` | ✓ |   | — | OpenGL frame-rate presenter ([FRAME_RATE.md](FRAME_RATE.md)): enabled/suspended, host and target Hz, swaps, `source` (`vblank`/`flip`), `flip_period`, `captures` (new source frames) and `duplicates` (VBlanks that re-presented the same frame) |
+| `vblank_lock` | ✓ |   | optional `mode` (0/1), optional `reset` (1) | Vblank lock ([FRAME_GENERATION.md](FRAME_GENERATION.md)): `mode` switches it off/on live; replies `engaged`, `k` (refresh periods per guest frame), `target_pct`, `period_ms`, `guest_ms`, `last_phase_err_us`, `nudges`, plus the direct-swap phase against the compositor's refresh (`period_us`, `phase_us`, `seq`, `phase_hist` in 16 bins, `delta` refreshes since the previous swap 0/1/2/3/4+); `reset` clears the two histograms after reading |
 | `render_pass_stats` | ✓ |   | — | Render passes ([RENDER_PASSES.md](RENDER_PASSES.md)): plans, phases wanted/planned (shedding), passes, rollbacks (`nesting_repairs`: watchdog aborts whose skipped frame exits the restore undid), dropped device stores by class, `verify_mismatch` under `PSX_RENDER_PASS_VERIFY=1`, host-time split per pass, smoothed pass cost (`cost_us`; `cost_rewarms`: estimates no pass had run on for a while, measured again), presents made from pass images (`late_presents`: held past the frame's planned end because the next flip was late; `expired`: frames whose images stopped showing after several frame lengths without a flip), pass image textures allocated (`image_textures`, `image_bytes`), `status` (`psx_mod_render_pass_status`: 0 ready, 1 no presenter, 2 backend, 3 disabled, 4 session, 5 fast-forward, 6 busy), `backups_reused` (passes that reused the previous pass's VRAM backup), `spans` / `span_failures` and the last failure `span_fail` (`psx_mod_run_guest_span`: reason, exit PC, `$ra`, PC after a call that did not return) |
 | `window_size` | ✓ |   | `w`, `h` | Resize the game window as a player would (Fit / adaptive widescreen follow it): window-shaped checks in `--hidden-window` runs. Pair with `present_shot` |
 | `render_pass_dump` | ✓ |   | `path`, `count` | Write the images (the game's own frame, then each pass in phase order) of the next `count` frames that get passes as `<path>/g<frame>_<index>_a<phase q16>.png` |
@@ -493,9 +494,9 @@ between Play and TCP availability.
 
 ## Complete command index (generated)
 
-**376 commands registered** — 363 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
+**382 commands registered** — 369 on the native server (`runtime/src/debug_server.c`), 61 on the Beetle server (`runtime/src/beetle_debug_server.c`).
 
-84 of 376 have prose above; **292 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
+85 of 382 have prose above; **297 are index-only**. An index-only command still works — it just has no description here yet. Send it `{"cmd":"<name>"}` and read the reply, or find its `handle_*` function in the server source.
 
 Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this block has drifted from the code.
 
@@ -665,6 +666,10 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `host_profile` | ✓ |  |  |
 | `idle_skip` | ✓ |  |  |
 | `imask_trace` | ✓ |  |  |
+| `input_response_arm` | ✓ |  |  |
+| `input_response_dump` | ✓ |  |  |
+| `input_response_status` | ✓ |  |  |
+| `input_response_stop` | ✓ |  |  |
 | `input_route_append` | ✓ |  | ✓ |
 | `input_route_clear` | ✓ |  |  |
 | `input_route_start` | ✓ |  | ✓ |
@@ -693,6 +698,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `mmx6_freshfix` | ✓ |  |  |
 | `mod_counters` | ✓ |  |  |
 | `nclip_stats` | ✓ |  |  |
+| `net_sync_trace` | ✓ |  |  |
 | `netplay_status` | ✓ |  |  |
 | `openxr_control` | ✓ |  |  |
 | `openxr_hands` | ✓ |  |  |
@@ -826,6 +832,7 @@ Regenerate with `python tools/gen_tcp_commands.py`; `--check` fails if this bloc
 | `turbo_state` | ✓ |  | ✓ |
 | `unknown_dispatch_log` | ✓ |  |  |
 | `unwatch` | ✓ |  | ✓ |
+| `vblank_lock` | ✓ |  | ✓ |
 | `vblank_rate` | ✓ |  |  |
 | `video_info` | ✓ |  | ✓ |
 | `vk_perf` | ✓ |  |  |

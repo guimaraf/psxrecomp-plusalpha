@@ -72,6 +72,68 @@ int main(void) {
     }
     CHECK(sweep_ok, "tick-by-tick sweep across deadline never exceeds one period");
 
+    /* 7. Vblank lock plan: refresh period vs guest period (1 % tolerance). */
+    {
+        const double g = 1000.0 / 59.94;
+        int64_t adj = 12345;
+        CHECK(psx_vblank_lock_plan(g, 16666900ull, 0, 0.4, &adj) == 1, "vblank plan: 60 Hz -> k=1");
+        CHECK(psx_vblank_lock_plan(g, 16683800ull, 0, 0.4, &adj) == 1, "vblank plan: 59.94 Hz panel -> k=1");
+        CHECK(psx_vblank_lock_plan(g, 8333400ull, 0, 0.4, &adj) == 2, "vblank plan: 120 Hz -> k=2");
+        CHECK(psx_vblank_lock_plan(g, 6945200ull, 0, 0.4, &adj) == 0, "vblank plan: 144 Hz -> 0");
+        CHECK(psx_vblank_lock_plan(20.0, 20000000ull, 0, 0.4, &adj) == 1, "vblank plan: 20 ms guest/20 ms refresh -> 1");
+        adj = 777;
+        CHECK(psx_vblank_lock_plan(g, 0, 0, 0.4, &adj) == 0 && adj == 0, "vblank plan: refresh 0 -> 0, adjust 0");
+        adj = 777;
+        CHECK(psx_vblank_lock_plan(0.0, 16666900ull, 0, 0.4, &adj) == 0 && adj == 0, "vblank plan: guest 0 -> 0, adjust 0");
+        CHECK(psx_vblank_lock_plan(g, 16666900ull, 0, 0.4, NULL) == 1, "vblank plan: adjust_ns may be NULL");
+    }
+
+    /* 8. Vblank lock phase adjustment: -error/8, +-250000 ns, error folded to +-period/2. */
+    {
+        const double g = 1000.0 / 59.94;
+        const uint64_t P = 16666900ull;
+        const uint64_t tgt = (uint64_t)((double)P * 0.4);
+        int64_t adj = 1;
+        psx_vblank_lock_plan(g, P, tgt, 0.4, &adj);
+        CHECK(adj == 0, "phase at target -> adjust 0");
+        psx_vblank_lock_plan(g, P, tgt + 1000000ull, 0.4, &adj);
+        CHECK(adj == -125000, "phase target+1 ms -> -125000 ns");
+        psx_vblank_lock_plan(g, P, tgt + 6000000ull, 0.4, &adj);
+        CHECK(adj == -250000, "phase target+6 ms -> clamped -250000 ns");
+        psx_vblank_lock_plan(g, P, tgt - 1000000ull, 0.4, &adj);
+        CHECK(adj == 125000, "phase target-1 ms -> +125000 ns");
+        psx_vblank_lock_plan(g, P, 16000000ull, 0.10, &adj);
+        CHECK(adj > 0, "raw error past half a period is folded -> positive adjust");
+        psx_vblank_lock_plan(g, P, 1000000ull, 0.90, &adj);
+        CHECK(adj < 0, "raw error below -half a period is folded -> negative adjust");
+    }
+
+    /* 8b. The compositor's period must agree (0.5 %) with the window monitor's rate. */
+    CHECK(psx_vblank_lock_refresh_ok(16666700ull, 59.94) == 1, "refresh_ok: 16.6667 ms vs 59.94 Hz");
+    CHECK(psx_vblank_lock_refresh_ok(16666700ull, 60.0) == 1, "refresh_ok: 16.6667 ms vs 60 Hz");
+    CHECK(psx_vblank_lock_refresh_ok(16683800ull, 59.94) == 1, "refresh_ok: 16.6838 ms vs 59.94 Hz");
+    CHECK(psx_vblank_lock_refresh_ok(6945500ull, 144.0) == 1, "refresh_ok: 6.9455 ms vs 144 Hz");
+    CHECK(psx_vblank_lock_refresh_ok(8270000ull, 144.0) == 0, "refresh_ok: wandering 8.27 ms vs 144 Hz -> 0");
+    CHECK(psx_vblank_lock_refresh_ok(8333400ull, 144.0) == 0, "refresh_ok: 120 Hz period vs 144 Hz -> 0");
+    CHECK(psx_vblank_lock_refresh_ok(16666700ull, 144.0) == 0, "refresh_ok: 60 Hz period vs 144 Hz -> 0");
+    CHECK(psx_vblank_lock_refresh_ok(6945500ull, 60.0) == 0, "refresh_ok: 144 Hz period vs 60 Hz -> 0");
+    CHECK(psx_vblank_lock_refresh_ok(16666700ull, 0.0) == 0, "refresh_ok: host rate 0 -> 0");
+    CHECK(psx_vblank_lock_refresh_ok(0, 60.0) == 0, "refresh_ok: period 0 -> 0");
+
+    /* 9. Pacer nudge (SDL-free core: frame_pacer_nudge_freq). */
+    {
+        FramePacer idle = { 0 };
+        frame_pacer_nudge_freq(&idle, 250000, FREQ);
+        CHECK(idle.next_deadline == 0, "nudge leaves an unstarted pacer at 0");
+        FramePacer run = { 5000000000ull };
+        frame_pacer_nudge_freq(&run, 0, FREQ);
+        CHECK(run.next_deadline == 5000000000ull, "nudge by 0 ns does nothing");
+        frame_pacer_nudge_freq(&run, 250000, FREQ);   /* 0.25 ms at 10 MHz = 2500 ticks */
+        CHECK(run.next_deadline == 5000002500ull, "nudge +250000 ns moves +2500 ticks");
+        frame_pacer_nudge_freq(&run, -125000, FREQ);  /* -1250 ticks */
+        CHECK(run.next_deadline == 5000001250ull, "nudge -125000 ns moves -1250 ticks");
+    }
+
     printf(failures ? "FAILED (%d)\n" : "ALL PASS\n", failures);
     return failures ? 1 : 0;
 }

@@ -23,6 +23,12 @@ uint32_t frame_pacing_sleep_ms(uint64_t now, uint64_t deadline,
     return (uint32_t)(ms - 1);                 /* undershoot; spin covers rest */
 }
 
+void frame_pacer_nudge_freq(FramePacer *p, int64_t ns, uint64_t freq) {
+    if (!p->next_deadline || !ns || !freq) return;
+    const double ticks = (double)ns * (double)freq / 1e9;
+    p->next_deadline = (uint64_t)((int64_t)p->next_deadline + (int64_t)ticks);
+}
+
 #ifndef FRAME_PACING_PURE_ONLY
 
 /* Bounded catch-up window, in periods. A transient stall (heavy frame, CD
@@ -42,6 +48,10 @@ uint32_t frame_pacing_sleep_ms(uint64_t now, uint64_t deadline,
  * to repay the observed transition without turning a real hang, suspend, or
  * sub-realtime workload into an unbounded catch-up burst. */
 #define FRAME_PACER_CATCHUP_MAX_PERIODS 12u
+
+void frame_pacer_nudge(FramePacer *p, int64_t ns) {
+    frame_pacer_nudge_freq(p, ns, SDL_GetPerformanceFrequency());
+}
 
 void frame_pacer_wait(FramePacer *p, double period_ms) {
     uint64_t freq = SDL_GetPerformanceFrequency();

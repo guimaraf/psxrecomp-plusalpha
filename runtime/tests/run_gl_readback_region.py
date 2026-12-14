@@ -77,6 +77,9 @@ def main():
         sources.append(("pth", framework / "runtime/src/present_thread.c"))
     if (framework / "runtime/src/frame_gen.c").exists():
         sources.append(("fg", framework / "runtime/src/frame_gen.c"))
+    # The direct swap records its phase against the compositor's refresh grid.
+    if (framework / "runtime/src/host_vblank.c").exists():
+        sources.append(("hvb", framework / "runtime/src/host_vblank.c"))
     # The renderer calls the in-game overlay hook (host_overlay.c) at present.
     if (framework / "runtime/src" / "host_overlay.c").exists():
         sources.append(("hov", framework / "runtime/src" / "host_overlay.c"))

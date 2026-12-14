@@ -99,6 +99,7 @@
 #include "psx_openxr.h"
 #include "openxr_color.h"
 #include "present_thread.h"
+#include "host_vblank.h"
 
 #include "psx_sdl.h"
 #if defined(PSX_SDL3)
@@ -9723,9 +9724,81 @@ static void pt_end(void) {
     p_glBindFramebuffer(PSXGL_FRAMEBUFFER, 0);
 }
 
+/* Direct-swap phase against the compositor's refresh grid (host_vblank.h:
+ * DWM timing on the QueryPerformanceCounter clock, converted to ns exactly
+ * like rt_now_ns()). Recorded just before each direct swap: where the swap
+ * falls inside the refresh interval (16 bins) and how many refreshes after
+ * the previous swap it falls (0, 1, 2, 3, 4+). Without vsync the compositor
+ * shows the newest swap at each refresh: two swaps in one interval (delta 0)
+ * lose one, a delta above 1 repeats an image. main.cpp's vblank lock reads
+ * the last phase through gl_renderer_native_present_phase. The present
+ * thread path is not annotated. */
+static _Atomic uint64_t s_vb_phase_hist[16], s_vb_delta[5];
+static _Atomic uint64_t s_vb_period_ns, s_vb_phase_ns, s_vb_seq;
+static uint64_t s_vb_ref, s_vb_last_idx;   /* single writer: the swapping thread */
+
+int gl_renderer_native_present_phase(uint64_t *phase_ns, uint64_t *period_ns, uint64_t *seq) {
+    const uint64_t period = atomic_load(&s_vb_period_ns);
+    if (!period || !phase_ns || !period_ns || !seq) return 0;
+    *phase_ns = atomic_load(&s_vb_phase_ns);
+    *period_ns = period;
+    *seq = atomic_load(&s_vb_seq);
+    return 1;
+}
+
+int gl_renderer_vblank_phase_json(char *out, int cap, int reset) {
+    if (!out || cap <= 0) return 0;
+    int used = snprintf(out, (size_t)cap, "\"period_us\":%.3f,\"phase_us\":%.3f,\"seq\":%llu,\"phase_hist\":[",
+                        (double)atomic_load(&s_vb_period_ns) / 1000.0,
+                        (double)atomic_load(&s_vb_phase_ns) / 1000.0,
+                        (unsigned long long)atomic_load(&s_vb_seq));
+    for (int i = 0; i < 16 && used > 0 && used < cap; ++i)
+        used += snprintf(out + used, (size_t)(cap - used), "%s%llu", i ? "," : "",
+                         (unsigned long long)atomic_load(&s_vb_phase_hist[i]));
+    if (used > 0 && used < cap) used += snprintf(out + used, (size_t)(cap - used), "],\"delta\":[");
+    for (int i = 0; i < 5 && used > 0 && used < cap; ++i)
+        used += snprintf(out + used, (size_t)(cap - used), "%s%llu", i ? "," : "",
+                         (unsigned long long)atomic_load(&s_vb_delta[i]));
+    if (used > 0 && used < cap) used += snprintf(out + used, (size_t)(cap - used), "]");
+    if (reset) {
+        for (int i = 0; i < 16; ++i) atomic_store(&s_vb_phase_hist[i], 0);
+        for (int i = 0; i < 5; ++i) atomic_store(&s_vb_delta[i], 0);
+    }
+    return used;
+}
+
+static void vblank_note_present(void) {
+    uint64_t vb = 0, period = 0;
+    if (!psx_host_vblank(&vb, &period) || !period) {
+        /* No timing any more (compositor off, DWM failed): drop the stored
+         * period so gl_renderer_native_present_phase reports no measure and
+         * the vblank lock disengages. */
+        atomic_store(&s_vb_period_ns, 0);
+        return;
+    }
+    const uint64_t t = rt_now_ns();
+    /* DWM reports the upcoming vblank: step back to the last one at or
+     * before this swap. */
+    if (vb > t) vb -= ((vb - t) / period + 1) * period;
+    atomic_store(&s_vb_period_ns, period);
+    if (!s_vb_ref || vb < s_vb_ref) s_vb_ref = vb;
+    const uint64_t vb_idx = (uint64_t)(((double)(vb - s_vb_ref)) / (double)period + 0.5);
+    const uint64_t since = t >= vb ? t - vb : 0;
+    const uint64_t idx = vb_idx + since / period;
+    const unsigned bin = (unsigned)((since % period) * 16 / period);
+    atomic_store(&s_vb_phase_ns, since % period);
+    atomic_fetch_add(&s_vb_seq, 1);
+    atomic_fetch_add(&s_vb_phase_hist[bin], 1);
+    if (s_vb_last_idx) {
+        const uint64_t d = idx >= s_vb_last_idx ? idx - s_vb_last_idx : 0;
+        atomic_fetch_add(&s_vb_delta[d < 4 ? d : 4], 1);
+    }
+    s_vb_last_idx = idx;
+}
+
 /* The swap: direct, or queued to the present thread. */
 static void gl_present_swap(void) {
-    if (!s_pt_on) { gl_window_swap(); return; }
+    if (!s_pt_on) { vblank_note_present(); gl_window_swap(); return; }
     (void)pt_target_fbo();   /* a frame that never bound 0 still has its slot */
     void *ready = p_glFenceSync(PT_SYNC_GPU_COMMANDS_COMPLETE, 0);
     glFlush();

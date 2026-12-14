@@ -143,6 +143,9 @@ def main():
         sources.append(("pth", framework / "runtime/src/present_thread.c"))
     if (framework / "runtime/src/frame_gen.c").exists():
         sources.append(("fg", framework / "runtime/src/frame_gen.c"))
+    # The direct swap records its phase against the compositor's refresh grid.
+    if (framework / "runtime/src/host_vblank.c").exists():
+        sources.append(("hvb", framework / "runtime/src/host_vblank.c"))
     # Unused renderer functions reference the rest of the runtime; the linker
     # drops them (-dead_strip, or per-function sections with --gc-sections).
     # MinGW's PE linker reports undefined references from sections it later

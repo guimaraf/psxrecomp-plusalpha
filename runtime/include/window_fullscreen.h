@@ -29,6 +29,8 @@ struct PsxWindowFullscreen {
      * Borderless on Windows switches the monitor's signal to the closest
      * integer-compatible rate and restores it on leaving fullscreen. */
     double match_refresh_hz = 0.0;
+    /* The caller asked for this exact rate: other monitors are not considered. */
+    bool match_refresh_exact = false;
     double applied_refresh_hz = 0.0;  /* target last acted on in borderless */
     bool refresh_switched = false;
     wchar_t refresh_device[32] = {};
@@ -45,13 +47,41 @@ static inline double psx_fullscreen_rate_hz(int rate)
 /* Pure rate choice. Returns the integer rate to request, or 0 to leave the
  * monitor alone: closest to target_hz within 0.2%, else within 2% (60 for
  * 59.94), else none (never a multiple such as 120). 0 also when the chosen
- * rate is already the current one. */
+ * rate is already the current one.
+ *
+ * other_max_hz is the fastest real rate among the OTHER active monitors (0 when
+ * there is none or it is unknown). The Windows compositor (DWM) follows the
+ * fastest active monitor (measured): a game monitor at 59.94 Hz beside a 60.000
+ * Hz one makes the compositor follow the second, and frames drop/repeat in
+ * bursts. So when that other rate is within 2% of the target, pick, among the
+ * rates within 2% of the target, the one closest to other_max_hz (ties go to
+ * the one closest to the target); none within 2% of the target means 0. */
 static inline int psx_fullscreen_pick_refresh(const int* rates, int count,
-                                              int current_rate, double target_hz)
+                                              int current_rate, double target_hz,
+                                              double other_max_hz)
 {
     if (!rates || count <= 0 || !(target_hz > 0.0)) return 0;
     int best = 0;
     double best_diff = 0.0;
+    if (other_max_hz > 0.0 &&
+        std::fabs(other_max_hz - target_hz) <= target_hz * 0.02) {
+        double best_target_diff = 0.0;
+        const double limit = target_hz * 0.02;
+        for (int i = 0; i < count; ++i) {
+            if (rates[i] <= 1) continue;
+            const double hz = psx_fullscreen_rate_hz(rates[i]);
+            const double target_diff = std::fabs(hz - target_hz);
+            if (target_diff > limit) continue;
+            const double diff = std::fabs(hz - other_max_hz);
+            if (!best || diff < best_diff ||
+                (diff == best_diff && target_diff < best_target_diff)) {
+                best = rates[i];
+                best_diff = diff;
+                best_target_diff = target_diff;
+            }
+        }
+        return best == current_rate ? 0 : best;
+    }
     for (int tolerance_pass = 0; tolerance_pass < 2 && !best; ++tolerance_pass) {
         const double limit = target_hz * (tolerance_pass ? 0.02 : 0.002);
         for (int i = 0; i < count; ++i) {
@@ -118,8 +148,25 @@ static inline void psx_fullscreen_refresh_match(PsxWindowFullscreen* state,
         modes[count] = dm;
         rates[count++] = (int)dm.dmDisplayFrequency;
     }
+    /* Fastest real rate among the other active monitors (see pick_refresh);
+     * not looked at when the rate was asked for exactly. */
+    double other_max_hz = 0.0;
+    for (DWORD i = 0; !state->match_refresh_exact; ++i) {
+        DISPLAY_DEVICEW dd{};
+        dd.cb = sizeof(dd);
+        if (!EnumDisplayDevicesW(nullptr, i, &dd, 0)) break;
+        if (!(dd.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) ||
+            (dd.StateFlags & DISPLAY_DEVICE_MIRRORING_DRIVER)) continue;
+        if (std::wcscmp(dd.DeviceName, info.szDevice) == 0) continue;
+        DEVMODEW other{};
+        other.dmSize = sizeof(other);
+        if (!EnumDisplaySettingsW(dd.DeviceName, ENUM_CURRENT_SETTINGS, &other)) continue;
+        if ((int)other.dmDisplayFrequency <= 1) continue;
+        const double hz = psx_fullscreen_rate_hz((int)other.dmDisplayFrequency);
+        if (hz > other_max_hz) other_max_hz = hz;
+    }
     const int pick = psx_fullscreen_pick_refresh(rates, count,
-        (int)current.dmDisplayFrequency, state->match_refresh_hz);
+        (int)current.dmDisplayFrequency, state->match_refresh_hz, other_max_hz);
     if (!pick) return;
     for (int k = 0; k < count; ++k) {
         if (rates[k] != pick) continue;

@@ -618,6 +618,12 @@ int  gl_renderer_render_thread_json(char *out, size_t cap);
 void gl_renderer_set_present_thread(int on, int slots);
 int  gl_renderer_present_thread_active(void);
 int  gl_renderer_present_thread_json(char *out, size_t cap);
+/* Phase of the last direct swap inside the compositor's refresh interval
+ * (host_vblank.h). 0 when there is no measure. */
+int gl_renderer_native_present_phase(uint64_t *phase_ns, uint64_t *period_ns, uint64_t *seq);
+/* JSON (no outer braces): "period_us", "phase_us", "seq", "phase_hist":[16],
+ * "delta":[5]. reset != 0 clears the histograms after reading. */
+int gl_renderer_vblank_phase_json(char *out, int cap, int reset);
 int  gl_renderer_fbo_peek_deferred(int x, int y, int w, int h, uint16_t *out);
 void gl_renderer_ring_capture(uint32_t frame, int wide, int base_x, int disp_y, int disp_h,
                               int cx, int cy, int cw, int ch);

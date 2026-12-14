@@ -1778,6 +1778,7 @@ static double        g_frame_period_ms = PSX_FRAME_PERIOD_MS;
 static std::string   g_fullscreen_refresh_cfg = "match";
 static void psx_fullscreen_refresh_prepare(void) {
     double hz = 0.0;
+    bool exact = false;
     if (g_fullscreen_refresh_cfg == "match" || g_fullscreen_refresh_cfg.empty()) {
         hz = g_guest_frame_period_ms > 0.0 ? 1000.0 / g_guest_frame_period_ms : 0.0;
         /* Presentation above the guest's cadence needs the room for it:
@@ -1788,10 +1789,17 @@ static void psx_fullscreen_refresh_prepare(void) {
             hz = g_frame_interpolation_fps > 0 ? (double)g_frame_interpolation_fps : 0.0;
         else if (g_frame_generation && g_render_thread)
             hz *= 2.0;
+        /* vsync = "vrr": the monitor follows the game's present rate, which
+         * only works while it keeps its desktop (variable) rate. */
+        if (g_video_vsync == 2)
+            hz = 0.0;
     }
-    else if (g_fullscreen_refresh_cfg != "desktop")
+    else if (g_fullscreen_refresh_cfg != "desktop") {
         hz = std::atof(g_fullscreen_refresh_cfg.c_str());
+        exact = true;   /* an explicit rate is requested as given */
+    }
     s_window_fullscreen.match_refresh_hz = (hz >= 30.0 && hz <= 1000.0) ? hz : 0.0;
+    s_window_fullscreen.match_refresh_exact = exact;
 }
 static int           g_host_refresh_display_idx = -2;
 static uint64_t      g_host_refresh_last_probe_ms = 0;
@@ -3925,6 +3933,142 @@ static int present_effective_swap_interval(void) {
     if (present_vsync_owns_cadence())
         return g_video_vsync;
     return 0;
+}
+
+/* Vblank lock (OpenGL, direct swap on a composited window; compositor timing
+ * from host_vblank.h). Adapted from mstan/psxrecomp commit 18bb9b2115, which
+ * ran it with the present thread; here the swap is direct.
+ *
+ * When the compositor's refresh is a whole submultiple of the guest rate
+ * within 1 % (120 Hz for 59.94), pace the guest at exactly that multiple of
+ * the measured refresh period and nudge the pacer's deadline after each
+ * swap so the swap keeps a fixed phase of the refresh (40 % in), clear of
+ * the boundary. Paced on its own wall clock, the swaps drift through the
+ * refresh grid and, near the boundary, two land in one refresh or none in
+ * another (a repeated image). The guest then runs at the panel's exact rate
+ * (up to 1 % off the guest's own, as the sync-to-host-refresh match already
+ * does). On by default; PSX_VBLANK_LOCK=0 turns it off;
+ * PSX_VBLANK_LOCK_PHASE=5..95 sets the target phase in percent (for
+ * measurement); {"cmd":"vblank_lock","mode":0|1} switches it live. Not
+ * engaged (the pacer runs exactly as before) without compositor timing, with
+ * a compositor period that does not agree (0.5 %) with the refresh rate of
+ * the window's own monitor (the compositor clock is global: with monitors of
+ * different rates it can wander or follow another monitor), with a refresh
+ * that is not a multiple, with the present thread, frame
+ * interpolation or generation, in netplay or self-check resim, with
+ * vsync = "vrr" (g_video_vsync == 2: the monitor follows the game, there is
+ * no fixed grid to lock to), or in exclusive fullscreen (the immediate swap
+ * would pin the tear line mid-screen). It engages only after 30 consecutive
+ * frames that all qualify with the same multiple (no flapping on a wandering
+ * period); once engaged, the first step that does not qualify, or a different
+ * multiple, releases it at once. */
+static int g_vblank_lock = -1;   /* -1: not read yet (default on; PSX_VBLANK_LOCK=0 off) */
+static int s_vbl_target_pct = 40;
+static double s_vbl_saved_period_ms = 0.0;
+static double s_vbl_applied_period_ms = 0.0;
+static uint64_t s_vbl_seq = 0;
+static int64_t s_vbl_last_err_us = 0;
+static uint64_t s_vbl_nudges = 0;
+static int s_vbl_engaged = 0;
+static int s_vbl_k = 0;
+static int s_vbl_pending_k = 0;   /* k of the run of qualifying steps being counted */
+static int s_vbl_stable = 0;      /* consecutive qualifying steps with that k */
+static constexpr int kVblankLockStableSteps = 30;
+
+static void vblank_lock_init(void) {
+    if (g_vblank_lock >= 0) return;
+    const char *e = std::getenv("PSX_VBLANK_LOCK");
+    g_vblank_lock = !(e && e[0] == '0');
+    if (const char *p = std::getenv("PSX_VBLANK_LOCK_PHASE")) {
+        const int v = std::atoi(p);
+        if (v >= 5 && v <= 95) s_vbl_target_pct = v;
+    }
+}
+
+static void vblank_lock_release(void) {
+    if (!s_vbl_engaged) return;
+    g_frame_period_ms = s_vbl_saved_period_ms;
+    s_vbl_engaged = 0;
+    s_vbl_k = 0;
+    std::printf("psxrecomp: vblank lock: off\n");
+}
+
+static void vblank_lock_step(void) {
+    /* A guest video-standard switch or an explicit pacing change owns its
+     * new period. Do not restore a cached period from before that change. */
+    if (s_vbl_engaged && g_frame_period_ms != s_vbl_applied_period_ms) {
+        s_vbl_engaged = 0;
+        s_vbl_k = 0;   /* the next engage prints its "on" line again */
+        s_vbl_pending_k = 0;
+        s_vbl_stable = 0;
+    }
+    vblank_lock_init();
+    uint64_t phase = 0, period = 0, seq = 0;
+    const int usable = g_vblank_lock > 0 && g_gl_active &&
+        !g_present_thread && !g_frame_interpolation &&
+        !(g_frame_generation && g_render_thread) &&
+        !psx_netplay_active() && !psx_selfcheck_resim_active() &&
+        g_video_vsync != 2 && s_window_fullscreen.mode != 2 &&
+        g_guest_frame_period_ms > 0.0 &&
+        gl_renderer_native_present_phase(&phase, &period, &seq) && period > 0 &&
+        psx_vblank_lock_refresh_ok(period, g_host_refresh_hz);
+    int k = 0;
+    int64_t adj = 0;
+    if (usable)
+        k = psx_vblank_lock_plan(g_guest_frame_period_ms, period, phase,
+                                 (double)s_vbl_target_pct / 100.0, &adj);
+    if (!k) {
+        s_vbl_pending_k = 0;
+        s_vbl_stable = 0;
+        vblank_lock_release();
+        return;
+    }
+    /* A different k while engaged: give the period back and count again. */
+    if (s_vbl_engaged && k != s_vbl_k)
+        vblank_lock_release();
+    if (k != s_vbl_pending_k) {
+        s_vbl_pending_k = k;
+        s_vbl_stable = 0;
+    }
+    /* Engage only after kVblankLockStableSteps consecutive steps (one per
+     * game frame) that all qualify with the same k; until then the period
+     * and the pacer's deadline are untouched. */
+    if (!s_vbl_engaged && ++s_vbl_stable < kVblankLockStableSteps)
+        return;
+    const double per_ms = (double)period / 1e6;
+    if (!s_vbl_engaged) {
+        s_vbl_saved_period_ms = g_frame_period_ms;
+        s_vbl_engaged = 1;
+    }
+    g_frame_period_ms = s_vbl_applied_period_ms = k * per_ms;
+    if (k != s_vbl_k) {
+        s_vbl_k = k;
+        std::printf("psxrecomp: vblank lock: on, %.4f ms/frame (%dx refresh)\n",
+                    g_frame_period_ms, k);
+    }
+    if (seq == s_vbl_seq) return;
+    s_vbl_seq = seq;
+    /* The phase error behind adj (for the debug command), folded as in the plan. */
+    int64_t err = (int64_t)phase - (int64_t)((double)period * ((double)s_vbl_target_pct / 100.0));
+    if (err > (int64_t)period / 2) err -= (int64_t)period;
+    else if (err < -(int64_t)period / 2) err += (int64_t)period;
+    s_vbl_last_err_us = err / 1000;
+    frame_pacer_nudge(&s_frame_pacer, adj);
+    ++s_vbl_nudges;
+}
+
+extern "C" void psx_vblank_lock_set(int mode) {
+    vblank_lock_init();
+    if (mode >= 0) g_vblank_lock = mode ? 1 : 0;
+}
+extern "C" int psx_vblank_lock_json(char *out, int cap) {
+    vblank_lock_init();
+    return std::snprintf(out, (size_t)cap,
+        "\"mode\":%d,\"engaged\":%d,\"k\":%d,\"target_pct\":%d,\"period_ms\":%.5f,"
+        "\"guest_ms\":%.5f,\"last_phase_err_us\":%lld,\"nudges\":%llu",
+        g_vblank_lock, s_vbl_engaged, s_vbl_engaged ? s_vbl_k : 0, s_vbl_target_pct,
+        g_frame_period_ms, g_guest_frame_period_ms,
+        (long long)s_vbl_last_err_us, (unsigned long long)s_vbl_nudges);
 }
 
 static int present_should_wall_pace(void) {
@@ -9464,6 +9608,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             offline_post_irq_pacer_eligible()) {
             s_offline_pacer_override = override;
             s_offline_pacer_override_p2 = override_p2;
+            vblank_lock_step();   /* the deferred wait uses the locked period and nudged deadline */
             s_offline_pacer_period_ms = g_frame_period_ms;
             gpu_arm_offline_pacer(g_offline_post_irq_pacer);
             deferred_pacer = g_gpu_offline_pacer_pending != 0;
@@ -9471,6 +9616,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
                 (uint32_t)g_offline_post_irq_pacer, 0);
         }
         if (!deferred_pacer && !manual_turbo_active && !turbo_load_paced && present_should_wall_pace()) {
+            vblank_lock_step();
             const uint64_t dyn_t0 = SDL_GetPerformanceCounter();
             INPUT_RESPONSE_TRACE(IR_PACER_BEGIN, 0, 0, 0, 0, 0);
             frame_pacer_wait(&s_frame_pacer, g_frame_period_ms);
@@ -9512,6 +9658,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
             INPUT_RESPONSE_TRACE(IR_HOST_END, 0, 0, 0, 0, 2);
             latency_ring_restamp_input();
         }
+    } else {
+        /* Netplay / self-check resim paces elsewhere: only give back the
+         * period the vblank lock may have applied before it started. */
+        vblank_lock_step();
     }
 
     /* Depth24 GP1(07h) retarget (MotK intro→crawl): keep the prior Swap for a

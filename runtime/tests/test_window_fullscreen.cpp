@@ -14,12 +14,22 @@ static void test_pick_refresh() {
     const int no59[] = {50, 60, 120, 144};
     const int high[] = {120, 144};
     const int pal[] = {50, 60};
-    check(psx_fullscreen_pick_refresh(panel, 5, 144, 59.94) == 59, "59.94 picks the 59 (59.94) mode");
-    check(psx_fullscreen_pick_refresh(no59, 4, 144, 59.94) == 60, "59.94 falls back to 60 within 2%");
-    check(psx_fullscreen_pick_refresh(high, 2, 144, 59.94) == 0, "no multiple (120) is ever chosen");
-    check(psx_fullscreen_pick_refresh(panel, 5, 59, 59.94) == 0, "already on the chosen rate: no change");
-    check(psx_fullscreen_pick_refresh(pal, 2, 60, 50.0) == 50, "50 Hz target picks 50");
-    check(psx_fullscreen_pick_refresh(panel, 5, 144, 0.0) == 0, "no target: no change");
+    check(psx_fullscreen_pick_refresh(panel, 5, 144, 59.94, 0.0) == 59, "59.94 picks the 59 (59.94) mode");
+    check(psx_fullscreen_pick_refresh(no59, 4, 144, 59.94, 0.0) == 60, "59.94 falls back to 60 within 2%");
+    check(psx_fullscreen_pick_refresh(high, 2, 144, 59.94, 0.0) == 0, "no multiple (120) is ever chosen");
+    check(psx_fullscreen_pick_refresh(panel, 5, 59, 59.94, 0.0) == 0, "already on the chosen rate: no change");
+    check(psx_fullscreen_pick_refresh(pal, 2, 60, 50.0, 0.0) == 50, "50 Hz target picks 50");
+    check(psx_fullscreen_pick_refresh(panel, 5, 144, 0.0, 0.0) == 0, "no target: no change");
+    const int nosix[] = {50, 59, 120, 144};
+    const int ntsc2[] = {59, 60, 119, 120, 144};
+    check(psx_fullscreen_pick_refresh(panel, 5, 144, 59.94, 60.0) == 60, "other monitor at 60 Hz: pick 60");
+    check(psx_fullscreen_pick_refresh(panel, 5, 144, 59.94, 59.94) == 59, "other monitor at 59.94: pick 59");
+    check(psx_fullscreen_pick_refresh(panel, 5, 144, 59.94, 144.0) == 59, "other monitor far (144): old rule");
+    check(psx_fullscreen_pick_refresh(nosix, 4, 144, 59.94, 60.0) == 59, "no 60 mode: keeps 59");
+    check(psx_fullscreen_pick_refresh(panel, 5, 60, 59.94, 60.0) == 0, "already on the chosen rate with other at 60");
+    check(psx_fullscreen_pick_refresh(ntsc2, 5, 144, 119.88, 120.0) == 120, "119.88 target, other at 120: pick 120");
+    check(psx_fullscreen_pick_refresh(pal, 2, 60, 50.0, 60.0) == 50, "60 is not within 2% of 50: pick 50");
+    check(psx_fullscreen_pick_refresh(high, 2, 144, 59.94, 60.0) == 0, "no mode within 2% of target: none");
 }
 
 int main() {

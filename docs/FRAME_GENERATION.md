@@ -192,6 +192,53 @@ the warp grid, `=2` the pixel kinds; `PSX_RP_NOPREV=1` draws needles over the
 newer frame's dial. `frame_gen` reports `reproject`, `reprojected`,
 `reproject_fallback`, `rp_ms` and `rp_zn`.
 
+## Vblank lock
+
+Independent of Smooth motion: it applies to the plain offline path (OpenGL,
+direct swap, no present thread). The guest is paced by a wall-clock pacer
+whose clock is not the compositor's, and the swap uses interval 0 on a window
+the Windows compositor (DWM) composes, so the phase of the swaps drifts
+through the refresh grid; near the boundary two swaps land in one refresh or
+none in another, and the screen repeats an image.
+
+`vblank_lock_step` (`main.cpp`) takes the grid from the compositor
+(`host_vblank.c`: `DwmGetCompositionTimingInfo`, the exact refresh period and
+the vblank time of the monitor the compositor follows, which is the fastest
+active one) and, when that period is a whole submultiple of the guest's frame
+period within 1 % (a 60 Hz panel for 59.94, 120 Hz for 59.94 at two refreshes
+per frame), paces the guest at exactly that multiple of the measured period.
+Before every swap the renderer records where it falls in the refresh
+(`gpu_gl_renderer.c`, `gl_renderer_native_present_phase`); after each swap the
+pacer's next deadline moves by an eighth of the phase error against a target
+of 40 % into the refresh, at most 0.25 ms per frame (`frame_pacer_nudge`;
+the decision is `psx_vblank_lock_plan` in `frame_pacing.h`, unit-tested). The
+guest then runs at the panel's exact rate, up to 1 % from its own, as the
+sync-to-host-refresh match already allows. Two guards keep it from flapping:
+the compositor's period must agree (within 0.5 %) with the refresh rate of the
+window's own monitor (`psx_vblank_lock_refresh_ok`; the compositor clock is
+global, so with monitors of different rates it can wander or follow another
+monitor), and the lock engages only after 30 consecutive game frames that all
+qualify with the same multiple. Once engaged, the first frame that does not
+qualify, or a different multiple, releases it at once. Adapted from mstan/psxrecomp
+commit 18bb9b2115, which ran it with the present thread; here the swap is
+direct and the present thread path is outside the lock.
+
+Not engaged (the pacer runs exactly as before): netplay and self-check
+resimulation, `vsync = "vrr"` (the monitor follows the game, so there is no
+fixed grid to lock to), fast forward and
+turbo, exclusive fullscreen (an immediate swap would pin the tear line
+mid-screen; windowed and borderless fullscreen are served), frame
+interpolation, the present thread, frame generation with the render thread, a
+refresh that is not a multiple (a window on a 144 Hz monitor), and platforms
+without compositor timing (anything but Windows/DWM) or renderers other than
+OpenGL (Vulkan, software). Default on; `PSX_VBLANK_LOCK=0` turns it off;
+`PSX_VBLANK_LOCK_PHASE=5..95` sets the target phase in percent (for
+measurement); `{"cmd":"vblank_lock","mode":0|1}` switches it live and
+returns the state (`engaged`, `k`, `period_ms`, `last_phase_err_us`,
+`nudges`) with the swap phase histogram (`phase_hist`, 16 bins of the refresh)
+and `delta`, the refreshes between swaps (0, 1, 2, 3, 4+; `"reset":1` clears
+both). A line on stdout reports each time the lock engages or disengages.
+
 ## Limits
 
 - Only GTE-projected triangles move; sprites, lines and fills are the

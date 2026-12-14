@@ -646,10 +646,16 @@ Fullscreen refresh rate (Windows/SDL3, environment only): `PSX_FULLSCREEN_REFRES
 match|desktop|<Hz>`, default `match`. In borderless fullscreen `match` switches
 the monitor, at the same resolution, to the mode closest to the game's rate
 (59.94 Hz: the 59 Hz mode, else 60 Hz; never a multiple) and restores the
-desktop rate on leaving fullscreen or exiting; `desktop` leaves it alone. With
+desktop rate on leaving fullscreen or exiting; `desktop` leaves it alone. When
+another active monitor runs within 2% of the game's rate (for example 60 Hz),
+`match` picks for the game monitor the rate closest to that monitor's (60 instead
+of 59.94), because the Windows compositor follows the fastest active monitor. With
 Smooth motion (`frame_generation`) `match` asks for twice the game's rate
 (120 Hz); with frame interpolation it asks for the interpolation rate (0 keeps
-the desktop rate). In exclusive fullscreen the same target is requested as a
+the desktop rate). With `vsync = "vrr"` `match` keeps the desktop rate (variable
+refresh only works if the monitor is not lowered to the game's rate). An explicit
+number is requested exactly, without considering other monitors. In exclusive
+fullscreen the same target is requested as a
 display mode (only a match within 0.2% is accepted), and
 `PSX_EXCLUSIVE_REFRESH_HZ=<Hz>` takes precedence over it. Presentation only:
 guest timing is unchanged. It is not a `game.toml` key: `config_loader.cpp` is

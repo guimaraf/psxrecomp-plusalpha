@@ -15478,6 +15478,26 @@ static void handle_xprobe_arm(int id, const char *json)
              id, ft, sk, wu);
 }
 
+/* "vblank_lock": the vblank lock (main.cpp vblank_lock_step) and the direct-swap
+ * phase measured against the compositor's refresh (gpu_gl_renderer.c).
+ *   {"cmd":"vblank_lock"}                 state + phase histograms
+ *   {"cmd":"vblank_lock","mode":0|1}      switch the lock off/on live
+ *   {"cmd":"vblank_lock","reset":1}       clear the phase/delta histograms after reading
+ * -> mode, engaged, k, target_pct, period_ms, guest_ms, last_phase_err_us,
+ *    nudges, period_us, phase_us, seq, phase_hist[16], delta[5] (refreshes
+ *    since the previous swap: 0, 1, 2, 3, 4+). */
+extern void psx_vblank_lock_set(int mode);
+extern int psx_vblank_lock_json(char *out, int cap);
+static void handle_vblank_lock(int id, const char *json)
+{
+    psx_vblank_lock_set(json_get_int(json, "mode", -1));
+    char lock[384];
+    char phase[768];
+    psx_vblank_lock_json(lock, (int)sizeof lock);
+    gl_renderer_vblank_phase_json(phase, (int)sizeof phase, json_get_int(json, "reset", 0));
+    send_fmt("{\"id\":%d,\"ok\":true,%s,%s}", id, lock, phase);
+}
+
 /* "latency": input->photon latency summary from the always-on latency ring.
  * Optional args: window=N (frames to summarize, default 240), raw=1 (also
  * include the last `count` raw per-frame records, count default 120). */
@@ -16046,6 +16066,7 @@ static const CmdEntry s_commands[] = {
     { "devtrace_dump",     handle_devtrace_dump },
     { "devtrace_ctl",      handle_devtrace_ctl },
     { "latency",           handle_latency },
+    { "vblank_lock",       handle_vblank_lock },
     { "vk_perf",           handle_vk_perf },
     { "game_options",      handle_game_options },
     { "stack_profile",     handle_stack_profile },
