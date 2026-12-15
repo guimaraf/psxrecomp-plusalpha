@@ -1473,7 +1473,7 @@ static int           g_rewind_enabled = 0;
 static int           g_rewind_depth  = 50;  /* local rewind snap count (50/100/150/200) */
 static int           g_rewind_interval = 15; /* frames between snaps (1/4/8/12/15) */
 static int           g_hotkey_pad_rewind = 1272;       /* select + r3 */
-static int           g_hotkey_pad_save_state_menu = 2040;/* select + r1 */
+static int           g_hotkey_pad_save_state_menu = 2088;/* start + r1 */
 static int           g_hotkey_pad_fast_forward = 1528;   /* select + l1 (hold) */
 static int           g_hotkey_pad_fast_forward_toggle = 0; /* unbound: latch fast-forward */
 /* Direct host shortcuts the running title allows (bit per PSX_MOD_SHORTCUT_*,
@@ -8102,8 +8102,10 @@ enum {
 #define PSX_HOTKEY_PAD_SELECT_R3 \
     PSX_HOTKEY_PAD_BUTTON_COMBO(((uint32_t)1u << SDL_CONTROLLER_BUTTON_BACK) | \
                                 ((uint32_t)1u << SDL_CONTROLLER_BUTTON_RIGHTSTICK))
-#define PSX_HOTKEY_PAD_SELECT_R1 \
-    PSX_HOTKEY_PAD_BUTTON_COMBO(((uint32_t)1u << SDL_CONTROLLER_BUTTON_BACK) | \
+/* Save-state menu default. Start, not Select: this title's select screen uses
+ * Select + an attack button (R1 included) to pick hidden fighter variants. */
+#define PSX_HOTKEY_PAD_START_R1 \
+    PSX_HOTKEY_PAD_BUTTON_COMBO(((uint32_t)1u << SDL_CONTROLLER_BUTTON_START) | \
                                 ((uint32_t)1u << SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))
 #define PSX_HOTKEY_PAD_SELECT_L1 \
     PSX_HOTKEY_PAD_BUTTON_COMBO(((uint32_t)1u << SDL_CONTROLLER_BUTTON_BACK) | \
@@ -16816,7 +16818,7 @@ namespace {
             static int pad_defaults[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS];
             static const int key_defaults[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS] = {};
             pad_defaults[PSX_ASSIST_BIND_REWIND] = PSX_HOTKEY_PAD_SELECT_R3;
-            pad_defaults[PSX_ASSIST_BIND_SAVE_STATE_MENU] = PSX_HOTKEY_PAD_SELECT_R1;
+            pad_defaults[PSX_ASSIST_BIND_SAVE_STATE_MENU] = PSX_HOTKEY_PAD_START_R1;
             pad_defaults[PSX_ASSIST_BIND_FAST_FORWARD] = PSX_HOTKEY_PAD_SELECT_L1;
             pad_defaults[PSX_ASSIST_BIND_FAST_FORWARD_TOGGLE] = 0;
             pad_defaults[g_title_direct_shortcut] = PSX_HOTKEY_PAD_BUTTON_COMBO(
@@ -18695,7 +18697,7 @@ int main(int argc, char** argv) {
         if (us.has_hotkey_pad_save_state_menu)
             g_hotkey_pad_save_state_menu = normalize_hotkey_pad_binding(
                 us.hotkey_pad_save_state_menu,
-                PSX_HOTKEY_PAD_SELECT_R1);
+                PSX_HOTKEY_PAD_START_R1);
         if (us.has_hotkey_pad_fast_forward)
             g_hotkey_pad_fast_forward = normalize_hotkey_pad_binding(
                 us.hotkey_pad_fast_forward,
@@ -19530,7 +19532,7 @@ int main(int argc, char** argv) {
                     PSX_HOTKEY_PAD_SELECT_R3);
             ls.assist_pad_bind[PSX_ASSIST_BIND_SAVE_STATE_MENU] =
                 normalize_hotkey_pad_binding(seed.hotkey_pad_save_state_menu,
-                    PSX_HOTKEY_PAD_SELECT_R1);
+                    PSX_HOTKEY_PAD_START_R1);
             ls.assist_pad_bind[PSX_ASSIST_BIND_FAST_FORWARD] =
                 normalize_hotkey_pad_binding(seed.hotkey_pad_fast_forward,
                     PSX_HOTKEY_PAD_SELECT_L1);
@@ -19922,7 +19924,7 @@ int main(int argc, char** argv) {
                 seed.has_hotkey_pad_rewind = true;
                 seed.hotkey_pad_save_state_menu = normalize_hotkey_pad_binding(
                     ls.assist_pad_bind[PSX_ASSIST_BIND_SAVE_STATE_MENU],
-                    PSX_HOTKEY_PAD_SELECT_R1);
+                    PSX_HOTKEY_PAD_START_R1);
                 seed.has_hotkey_pad_save_state_menu = true;
                 seed.hotkey_pad_fast_forward = normalize_hotkey_pad_binding(
                     ls.assist_pad_bind[PSX_ASSIST_BIND_FAST_FORWARD],
@@ -20202,7 +20204,7 @@ int main(int argc, char** argv) {
                     : PSX_HOTKEY_PAD_SELECT_R3;
                 g_hotkey_pad_save_state_menu = seed.has_hotkey_pad_save_state_menu
                     ? seed.hotkey_pad_save_state_menu
-                    : PSX_HOTKEY_PAD_SELECT_R1;
+                    : PSX_HOTKEY_PAD_START_R1;
                 g_hotkey_pad_fast_forward = seed.has_hotkey_pad_fast_forward
                     ? seed.hotkey_pad_fast_forward
                     : PSX_HOTKEY_PAD_SELECT_L1;
@@ -22115,7 +22117,7 @@ soft_return_lobby:
         ls.assist_pad_bind[PSX_ASSIST_BIND_SAVE_STATE_MENU] =
             normalize_hotkey_pad_binding(
                 g_hotkey_pad_save_state_menu,
-                PSX_HOTKEY_PAD_SELECT_R1);
+                PSX_HOTKEY_PAD_START_R1);
         ls.assist_pad_bind[PSX_ASSIST_BIND_FAST_FORWARD] =
             normalize_hotkey_pad_binding(
                 g_hotkey_pad_fast_forward,
@@ -22563,7 +22565,7 @@ soft_return_lobby:
                 us.has_hotkey_pad_rewind = true;
                 us.hotkey_pad_save_state_menu = normalize_hotkey_pad_binding(
                     ls.assist_pad_bind[PSX_ASSIST_BIND_SAVE_STATE_MENU],
-                    PSX_HOTKEY_PAD_SELECT_R1);
+                    PSX_HOTKEY_PAD_START_R1);
                 us.has_hotkey_pad_save_state_menu = true;
                 us.hotkey_pad_fast_forward = normalize_hotkey_pad_binding(
                     ls.assist_pad_bind[PSX_ASSIST_BIND_FAST_FORWARD],
@@ -22654,7 +22656,7 @@ soft_return_lobby:
                 PSX_HOTKEY_PAD_SELECT_R3);
             g_hotkey_pad_save_state_menu = normalize_hotkey_pad_binding(
                 ls.assist_pad_bind[PSX_ASSIST_BIND_SAVE_STATE_MENU],
-                PSX_HOTKEY_PAD_SELECT_R1);
+                PSX_HOTKEY_PAD_START_R1);
             g_hotkey_pad_fast_forward = normalize_hotkey_pad_binding(
                 ls.assist_pad_bind[PSX_ASSIST_BIND_FAST_FORWARD],
                 PSX_HOTKEY_PAD_SELECT_L1);
