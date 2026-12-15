@@ -14,6 +14,11 @@ typedef struct HostSample {
     uint64_t rva;      /* instruction pointer minus the executable's base */
     uint32_t frame;    /* guest frame (s_frame_count) */
     uint32_t in_pass;  /* 1 while a render pass ran */
+    uint64_t caller;   /* Windows: when the instruction pointer is outside the
+                        * executable (a system or driver DLL), the first
+                        * return address on the stack that lies inside it,
+                        * minus the base; 0 if none was found. Tells which
+                        * game-side code a wait or system call came from. */
 } HostSample;
 
 /* Start sampling the calling thread (the emulation thread). Idempotent. */

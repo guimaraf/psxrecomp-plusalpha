@@ -9032,6 +9032,7 @@ static void offline_post_irq_pacer(int boundary) {
      * only sample past a wait could hide that wait from our causal ruler. */
     if (mode == 2 || mode == 3) sample(mode == 3 ? 6u : 5u);
     const uint64_t t0 = SDL_GetPerformanceCounter();
+    latency_ring_mark(LAT_PACER_BEGIN);
     INPUT_RESPONSE_TRACE(IR_PACER_BEGIN, 0, 0, 0, 0, (uint32_t)mode);
     frame_pacer_wait(&s_frame_pacer, s_offline_pacer_period_ms);
     INPUT_RESPONSE_TRACE(IR_PACER_END, 0, 0, 0, 0, (uint32_t)mode);
@@ -9058,6 +9059,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     if (g_psx_nameplate_provider && g_psx_nameplate_provider->simulation_tick)
         g_psx_nameplate_provider->simulation_tick();
     NetplayVblankEpilogue ep{};
+    latency_ring_mark(LAT_BODY_ENTER);   /* previous slot: guest quantum done */
     /* Guest quantum for this vblank is complete. Drop top-level-resume armed
      * by any resume_at (savestate / selfcheck / RB) during that quantum — the
      * next tick has a live native chain under its dispatch again. */
@@ -9079,6 +9081,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
     debug_server_poll();
     debug_server_record_frame();
     debug_server_check_watchpoints();
+    latency_ring_mark(LAT_DEBUG_DONE);
 
     /* Check debug server input override. */
     int override = debug_server_get_input_override();
@@ -9223,6 +9226,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
         /* Pump SDL events to prevent window freeze. */
         psx_local_mouse_begin(sdl_window, local_mouse_live(override));
         if (!drain_host_events()) return ep;
+        latency_ring_mark(LAT_EVENTS_DONE);
         host_pause_service();
         savestate_menu_poll_toggle_buttons();
         rewind_poll_toggle_buttons();

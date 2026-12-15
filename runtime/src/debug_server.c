@@ -5461,6 +5461,14 @@ static void handle_host_profile(int id, const char *json)
     int since = json_get_int(json, "since", -1);
     const int frames = json_get_int(json, "frames", -1);
     const int pass = json_get_int(json, "pass", -1);
+    /* frame_lo / frame_hi: only samples tagged with a guest frame in
+     * [frame_lo, frame_hi] (both inclusive; -1 = open), to look at one stall. */
+    const long long flo = json_get_int(json, "frame_lo", -1);
+    const long long fhi = json_get_int(json, "frame_hi", -1);
+    /* by_caller=1: bin on the sample's in-executable caller (the game-side
+     * code behind a sample taken inside a system or driver DLL) instead of
+     * its instruction pointer; samples without one are skipped. */
+    const int by_caller = json_get_int(json, "by_caller", 0);
     int top = json_get_int(json, "top", 60);
     if (top < 1) top = 1;
     if (top > 400) top = 400;
@@ -5475,12 +5483,16 @@ static void handle_host_profile(int id, const char *json)
         if (!host_sampler_get(i, &smp)) continue;
         if (frames > 0 && (int32_t)(smp.frame - frame_lo) < 0) continue;
         if (pass >= 0 && (int)smp.in_pass != pass) continue;
+        if (flo >= 0 && smp.frame < (uint32_t)flo) continue;
+        if (fhi >= 0 && smp.frame > (uint32_t)fhi) continue;
+        if (by_caller && !smp.caller) continue;
+        const uint64_t key = by_caller ? smp.caller : smp.rva;
         total++;
         int b = 0;
-        while (b < nb && rvas[b] != smp.rva) b++;
+        while (b < nb && rvas[b] != key) b++;
         if (b == nb) {
             if (nb == MAXB) { dropped++; continue; }
-            rvas[nb] = smp.rva; counts[nb] = 0; nb++;
+            rvas[nb] = key; counts[nb] = 0; nb++;
         }
         counts[b]++;
     }
@@ -15509,7 +15521,7 @@ static void handle_latency(int id, const char *json)
     static char sum[2048];
     latency_ring_summary_json(sum, sizeof(sum), window);
     if (raw) {
-        static char rawbuf[16384];
+        static char rawbuf[262144];   /* ~1000 records of ~230 bytes */
         latency_ring_dump_json(rawbuf, sizeof(rawbuf), count);
         send_fmt("{\"id\":%d,\"ok\":true,\"summary\":%s,\"frames\":%s}",
                  id, sum, rawbuf);

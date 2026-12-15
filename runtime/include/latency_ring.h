@@ -25,6 +25,20 @@ typedef enum {
     LAT_PACED,        /* frame_pacer_wait() returned (wall-clock cap done)   */
     LAT_SWAP_BEGIN,   /* immediately before the backend present/swap         */
     LAT_SWAP_END,     /* immediately after the present/swap returned         */
+    /* Host-work breakdown (diagnostic). LAT_OPEN and LAT_PACER_BEGIN belong to
+     * the slot latency_ring_frame_begin opened; LAT_BODY_ENTER, LAT_DEBUG_DONE
+     * and LAT_EVENTS_DONE are stamped before the next frame_begin, so they
+     * land in the PREVIOUS slot, after its LAT_SWAP_END:
+     *   swap_end -> body_enter   guest emulation of the next frame
+     *   body_enter -> debug_done debug server poll and frame record
+     *   debug_done -> events_done host event drain (SDL_PollEvent)
+     *   events_done -> open (next slot) pad sampling and the rest of the body
+     *   open -> pacer_begin -> paced   low-latency sample, then the pacer wait */
+    LAT_OPEN,         /* frame_begin; never re-stamped                       */
+    LAT_PACER_BEGIN,  /* immediately before the post-IRQ pacer wait          */
+    LAT_BODY_ENTER,   /* vblank present body entered (guest quantum done)    */
+    LAT_DEBUG_DONE,   /* debug server poll/record finished                   */
+    LAT_EVENTS_DONE,  /* host event drain finished                           */
     LAT_STAGE_COUNT
 } LatencyStage;
 

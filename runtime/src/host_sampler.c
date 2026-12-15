@@ -31,10 +31,11 @@ static uintptr_t s_image_base;
 static int s_supported;
 
 #ifndef PSX_NO_DEBUG_TOOLS
-static void record(uintptr_t pc) {
+static void record(uintptr_t pc, uint64_t caller) {
     const uint64_t n = s_seq;
     HostSample *e = &s_ring[n % HOST_SAMPLER_CAP];
     e->rva = (pc >= s_image_base) ? (uint64_t)(pc - s_image_base) : 0;
+    e->caller = caller;
     e->frame = (uint32_t)s_frame_count;
     e->in_pass = g_psx_render_pass_active ? 1u : 0u;
     s_seq = n + 1;
@@ -49,6 +50,25 @@ void host_sampler_start(void) {}
 #include <windows.h>
 
 static HANDLE s_target;
+static uintptr_t s_image_end;
+
+/* First stack slot inside the executable, scanning up from sp (the stack of
+ * the suspended thread; ReadProcessMemory fails instead of faulting past the
+ * committed stack). Returns it minus the image base, or 0. */
+static uint64_t exe_caller(uintptr_t sp) {
+    uintptr_t slots[256];
+    SIZE_T got = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), (LPCVOID)sp, slots,
+                           sizeof slots, &got)) {
+        if (!ReadProcessMemory(GetCurrentProcess(), (LPCVOID)sp, slots,
+                               512, &got))
+            return 0;
+    }
+    for (SIZE_T i = 0; i < got / sizeof slots[0]; i++)
+        if (slots[i] > s_image_base && slots[i] < s_image_end)
+            return (uint64_t)(slots[i] - s_image_base);
+    return 0;
+}
 
 #ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
 #define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
@@ -78,9 +98,13 @@ static DWORD WINAPI sampler_main(LPVOID arg) {
         ctx.ContextFlags = CONTEXT_CONTROL;
         if (GetThreadContext(s_target, &ctx)) {
 #if defined(_M_X64) || defined(__x86_64__)
-            record((uintptr_t)ctx.Rip);
+            const uintptr_t pc = (uintptr_t)ctx.Rip;
+            record(pc, (pc < s_image_base || pc >= s_image_end)
+                           ? exe_caller((uintptr_t)ctx.Rsp) : 0);
 #elif defined(_M_ARM64) || defined(__aarch64__)
-            record((uintptr_t)ctx.Pc);
+            const uintptr_t pc = (uintptr_t)ctx.Pc;
+            record(pc, (pc < s_image_base || pc >= s_image_end)
+                           ? exe_caller((uintptr_t)ctx.Sp) : 0);
 #endif
         }
         ResumeThread(s_target);
@@ -91,6 +115,12 @@ static DWORD WINAPI sampler_main(LPVOID arg) {
 void host_sampler_start(void) {
     if (s_supported) return;
     s_image_base = (uintptr_t)GetModuleHandleW(NULL);
+    {
+        const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)s_image_base;
+        const IMAGE_NT_HEADERS *nt =
+            (const IMAGE_NT_HEADERS *)(s_image_base + (uintptr_t)dos->e_lfanew);
+        s_image_end = s_image_base + nt->OptionalHeader.SizeOfImage;
+    }
     if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(),
                          GetCurrentProcess(), &s_target,
                          THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT |
@@ -140,13 +170,13 @@ static void on_prof(int sig, siginfo_t *si, void *uc_) {
     if (!pthread_equal(pthread_self(), s_thread)) return;
 #endif
 #if defined(__linux__) && defined(__x86_64__)
-    record((uintptr_t)uc->uc_mcontext.gregs[REG_RIP]);
+    record((uintptr_t)uc->uc_mcontext.gregs[REG_RIP], 0);
 #elif defined(__linux__) && defined(__aarch64__)
-    record((uintptr_t)uc->uc_mcontext.pc);
+    record((uintptr_t)uc->uc_mcontext.pc, 0);
 #elif defined(__APPLE__) && defined(__x86_64__)
-    record((uintptr_t)uc->uc_mcontext->__ss.__rip);
+    record((uintptr_t)uc->uc_mcontext->__ss.__rip, 0);
 #elif defined(__APPLE__) && defined(__aarch64__)
-    record((uintptr_t)uc->uc_mcontext->__ss.__pc);
+    record((uintptr_t)uc->uc_mcontext->__ss.__pc, 0);
 #else
     (void)uc;
 #endif

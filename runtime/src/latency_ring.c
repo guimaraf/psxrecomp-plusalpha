@@ -12,7 +12,12 @@
 typedef struct {
     uint64_t ts[LAT_STAGE_COUNT];
     uint64_t frame;
+    uint64_t guest_frame;   /* s_frame_count at frame_begin (host_sampler tag) */
 } LatSlot;
+
+#ifndef PSX_NO_DEBUG_TOOLS
+extern uint64_t s_frame_count;   /* debug_server.c */
+#endif
 
 static LatSlot   s_ring[LAT_RING_SIZE];
 static uint64_t  s_head;            /* number of frames begun (head = s_head-1) */
@@ -31,6 +36,10 @@ void latency_ring_frame_begin(void) {
     memset(s, 0, sizeof(*s));
     s->frame = s_head;
     s->ts[LAT_INPUT] = qpc();
+    s->ts[LAT_OPEN] = s->ts[LAT_INPUT];
+#ifndef PSX_NO_DEBUG_TOOLS
+    s->guest_frame = s_frame_count;
+#endif
     s_head++;
 }
 
@@ -152,18 +161,34 @@ int latency_ring_dump_json(char *buf, int buf_size, int max_frames) {
     uint64_t start = total - take;
     uint64_t base = 0;
     int first = 1;
+    int first_rec = 1;
     for (uint64_t f = start; f < total; f++) {
         const LatSlot *s = &s_ring[f % LAT_RING_SIZE];
         if (s->frame != f) continue;
         if (first) { base = s->ts[LAT_INPUT]; first = 0; }
-        double ti  = (double)(s->ts[LAT_INPUT]      - base) * inv_us;
-        double tp  = s->ts[LAT_PACED]      ? (double)(s->ts[LAT_PACED]      - base) * inv_us : -1;
-        double tsb = s->ts[LAT_SWAP_BEGIN] ? (double)(s->ts[LAT_SWAP_BEGIN] - base) * inv_us : -1;
-        double tse = s->ts[LAT_SWAP_END]   ? (double)(s->ts[LAT_SWAP_END]   - base) * inv_us : -1;
-        off += snprintf(buf + off, buf_size - off,
-            "%s{\"f\":%llu,\"input\":%.1f,\"paced\":%.1f,\"swap_begin\":%.1f,\"swap_end\":%.1f}",
-            (f == start ? "" : ","), (unsigned long long)s->frame, ti, tp, tsb, tse);
-        if (buf_size - off < 128) break;
+        double ti  = (double)(int64_t)(s->ts[LAT_INPUT]      - base) * inv_us;
+        double tp  = s->ts[LAT_PACED]      ? (double)(int64_t)(s->ts[LAT_PACED]      - base) * inv_us : -1;
+        double tsb = s->ts[LAT_SWAP_BEGIN] ? (double)(int64_t)(s->ts[LAT_SWAP_BEGIN] - base) * inv_us : -1;
+        double tse = s->ts[LAT_SWAP_END]   ? (double)(int64_t)(s->ts[LAT_SWAP_END]   - base) * inv_us : -1;
+        double tx[5];
+        for (int k = 0; k < 5; k++) {
+            const uint64_t v = s->ts[LAT_OPEN + k];
+            tx[k] = v ? (double)(int64_t)(v - base) * inv_us : -1;
+        }
+        /* Build the record apart and append it only if it fits whole (plus
+         * the closing bracket), so the array always stays valid JSON. */
+        char rec[512];
+        const int n = snprintf(rec, sizeof(rec),
+            "%s{\"f\":%llu,\"input\":%.1f,\"paced\":%.1f,\"swap_begin\":%.1f,\"swap_end\":%.1f,"
+            "\"open\":%.1f,\"pacer_begin\":%.1f,\"body_enter\":%.1f,\"debug_done\":%.1f,\"events_done\":%.1f,"
+            "\"gf\":%llu}",
+            first_rec ? "" : ",", (unsigned long long)s->frame, ti, tp, tsb, tse,
+            tx[0], tx[1], tx[2], tx[3], tx[4], (unsigned long long)s->guest_frame);
+        if (n <= 0 || n >= (int)sizeof(rec) || off + n + 2 > buf_size) break;
+        memcpy(buf + off, rec, (size_t)n);
+        off += n;
+        buf[off] = '\0';
+        first_rec = 0;
     }
     off += snprintf(buf + off, buf_size - off, "]");
     return off;
