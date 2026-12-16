@@ -10042,6 +10042,63 @@ static void handle_read_frame_ram(int id, const char *json)
              id, f, addr, len, hex);
 }
 
+/* {"cmd":"read_frame_ram_range","frame":F,"count":N,"addr":A,"len":L}
+ * Same data as read_frame_ram, for N consecutive frames in one reply:
+ * "hex" holds N*L bytes; a frame outside the ring buffer, or whose snapshot
+ * regions do not cover [A, A+L), comes back as zeros and its index goes in
+ * "missing". Used to record whole moves without one request per frame. */
+static void handle_read_frame_ram_range(int id, const char *json)
+{
+    int f = json_get_int(json, "frame", -1);
+    int count = json_get_int(json, "count", 1);
+    int len = json_get_int(json, "len", 1);
+    char addr_str[32];
+    if (f < 0) { send_err(id, "missing frame"); return; }
+    if (!s_frame_history) { send_err(id, "ring buffer not allocated"); return; }
+    if (!json_get_str(json, "addr", addr_str, sizeof(addr_str))) { send_err(id, "missing addr"); return; }
+    if (count < 1) count = 1;
+    if (count > 4096) count = 4096;
+    if (len < 1) len = 1;
+    if (len > RAM_SNAPSHOT_SIZE) len = RAM_SNAPSHOT_SIZE;
+    uint32_t addr = hex_to_u32(addr_str);
+    uint64_t oldest = (s_history_count > FRAME_HISTORY_CAP) ? s_history_count - FRAME_HISTORY_CAP : 0;
+
+    size_t hex_cap = (size_t)count * (size_t)len * 2 + 1;
+    size_t miss_cap = (size_t)count * 12 + 1;
+    char *hex = (char *)malloc(hex_cap);
+    char *miss = (char *)malloc(miss_cap);
+    if (!hex || !miss) { free(hex); free(miss); send_err(id, "alloc failed"); return; }
+    size_t hp = 0, mp = 0;
+    miss[0] = 0;
+    for (int k = 0; k < count; k++) {
+        uint64_t fr = (uint64_t)f + (uint64_t)k;
+        const uint8_t *src = NULL;
+        if (fr >= oldest && fr < s_history_count) {
+            const PSXFrameRecord *r = &s_frame_history[fr % FRAME_HISTORY_CAP];
+            for (int i = 0; i < RAM_SNAPSHOT_REGIONS; i++) {
+                if (r->snapshot_addr[i] == 0) continue;
+                if (addr >= r->snapshot_addr[i] && addr + (uint32_t)len <= r->snapshot_addr[i] + RAM_SNAPSHOT_SIZE) {
+                    src = r->snapshot_data[i] + (addr - r->snapshot_addr[i]);
+                    break;
+                }
+            }
+        }
+        for (int j = 0; j < len; j++) {
+            static const char digits[] = "0123456789abcdef";
+            uint8_t b = src ? src[j] : 0;
+            hex[hp++] = digits[b >> 4];
+            hex[hp++] = digits[b & 15];
+        }
+        if (!src)
+            mp += (size_t)snprintf(miss + mp, miss_cap - mp, "%s%d", mp ? "," : "", k);
+    }
+    hex[hp] = 0;
+    send_fmt("{\"id\":%d,\"ok\":true,\"frame\":%d,\"count\":%d,\"addr\":\"0x%08X\",\"len\":%d,"
+             "\"missing\":[%s],\"hex\":\"%s\"}", id, f, count, addr, len, miss, hex);
+    free(hex);
+    free(miss);
+}
+
 static void handle_set_snapshot(int id, const char *json)
 {
     int slot = json_get_int(json, "slot", -1);
@@ -16348,6 +16405,7 @@ static const CmdEntry s_commands[] = {
     { "frame_timeseries",  handle_frame_timeseries },
     { "first_failure",     handle_first_failure },
     { "read_frame_ram",    handle_read_frame_ram },
+    { "read_frame_ram_range", handle_read_frame_ram_range },
     { "set_snapshot",      handle_set_snapshot },
     { "get_snapshots",     handle_get_snapshots },
     { "screenshot",        handle_present_screenshot },
