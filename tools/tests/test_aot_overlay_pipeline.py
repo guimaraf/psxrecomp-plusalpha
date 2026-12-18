@@ -1166,5 +1166,76 @@ class StaticGenerationTest(unittest.TestCase):
         self.assertIn('static requires --out-dir or a profile static_output', err)
 
 
+class GeneratedImageFilesTest(unittest.TestCase):
+    """generated_image_files: bytes from a build-time generator, pinned by SHA-256."""
+    BASE = 0x80100000
+    BODY = struct.pack('<12I', 0x27bdffe8, 0xafbf0014, 0, 0x8fbf0014, 0x27bd0018,
+                       0x03e00008, 0, 0x27bdffe8, 0xafbf0014, 0x8fbf0014, 0x03e00008, 0)
+
+    def spec(self, **extra):
+        return dict(method='generated_image_files', file='Variant.bin', load_addr=hex(self.BASE),
+                    sha256=sha(self.BODY), allow_missing=True, supplemental_entries=False,
+                    entries=[hex(self.BASE), hex(self.BASE + 0x1C)], **extra)
+
+    def test_source_is_named_apart_from_stock_and_checked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'Variant.bin').write_bytes(self.BODY)
+            source, = pipeline.positioned_sources(FakeDisc({}), [self.spec()],
+                                                  generated_dir=directory)
+            self.assertEqual((source['name'], source['base'], source['body']),
+                             ('GENERATED:VARIANT.BIN', self.BASE, self.BODY))
+            for change, error in ((dict(sha256='0' * 64), 'differ from the profile'),
+                                  (dict(sha256=None), 'sha256 is required'),
+                                  (dict(file='sub/Variant.bin'), 'plain file name'),
+                                  (dict(file='Other.bin'), 'missing')):
+                with self.subTest(change=change), self.assertRaisesRegex(ValueError, error):
+                    pipeline.positioned_sources(FakeDisc({}), [{**self.spec(), **change}],
+                                                generated_dir=directory)
+
+    def test_profile_with_generated_images_requires_the_directory(self):
+        with self.assertRaisesRegex(ValueError, '--generated-dir'):
+            pipeline.positioned_sources(FakeDisc({}), [self.spec()])
+
+    def test_prepare_uses_entries_and_excluded_ranges_of_the_generated_spec(self):
+        excluded = dict(start=hex(self.BASE + 0x18), end=hex(self.BASE + 0x1C),
+                        reason='Synthetic unwritten tail',
+                        sha256=sha(self.BODY[0x18:0x1C]))
+        disc = FakeDisc({})
+        disc.binary = b''
+        with tempfile.TemporaryDirectory() as directory, \
+                mock.patch.object(pipeline, 'digest', return_value='0' * 64):
+            gen = Path(directory) / 'gen'
+            gen.mkdir()
+            (gen / 'Variant.bin').write_bytes(self.BODY)
+            inventory = pipeline.prepare(
+                dict(game_id='SYNTHETIC', images=[self.spec(excluded_ranges=[excluded])],
+                     expected_records=1, strict_bounds=True),
+                disc, [], Path(directory) / 'out', generated_dir=gen)
+            job, = inventory['jobs']
+            written = json.loads(Path(job['input']).read_text())[0]
+        self.assertEqual(inventory['required_images'], ['GENERATED:VARIANT.BIN'])
+        self.assertEqual(job['required_entries'], [self.BASE, self.BASE + 0x1C])
+        self.assertEqual(job['known_ranges'], [(self.BASE, self.BASE + 0x18),
+                                               (self.BASE + 0x1C, self.BASE + len(self.BODY))])
+        self.assertEqual(written['load_addr'], hex(self.BASE).upper().replace('0X', '0x'))
+        self.assertTrue(written['strict_producer_ranges'])
+
+    def test_trusted_entry_roots_only_for_generated_images_and_recorded(self):
+        with self.assertRaisesRegex(ValueError, 'only valid for generated_image_files'):
+            pipeline.spec_sources(FakeDisc({}), dict(method='fixed_address_files', files=['A.OVL'],
+                                                     load_addr=hex(self.BASE), trusted_entry_roots=True))
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'Variant.bin').write_bytes(self.BODY)
+            with self.assertRaisesRegex(ValueError, 'must be a boolean'):
+                pipeline.positioned_sources(FakeDisc({}), [self.spec(trusted_entry_roots='yes')],
+                                            generated_dir=directory)
+            for flag, expected in ((True, [hex(self.BASE), hex(self.BASE + 0x1C)]), (False, None)):
+                source, = pipeline.positioned_sources(
+                    FakeDisc({}), [self.spec(trusted_entry_roots=flag)], generated_dir=directory)
+                record = pipeline.make_fixed_record(source, FakeDisc({}))
+                with self.subTest(flag=flag):
+                    self.assertEqual(record.get('static_call_root_entry_pcs'), expected)
+
+
 if __name__ == '__main__':
     unittest.main()

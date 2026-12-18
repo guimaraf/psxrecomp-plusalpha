@@ -296,6 +296,39 @@ def extent_sources(disc, spec):
     return sources
 
 
+def generated_sources(spec, generated_dir):
+    """One image whose bytes a title's own generator produced, never the disc.
+
+    The profile names the file, its load address and the exact SHA-256 of the
+    body. The file lives in ``generated_dir`` (the build's ``--generated-dir``)
+    so no game bytes enter the repository. A missing directory or file, or any
+    byte drift from the declared digest, stops the build: the profile's entries
+    and excluded ranges describe exactly those bytes. The source reuses every
+    per-spec key a fixed-address file accepts (``entries``,
+    ``entry_pointer_offsets``, ``supplemental_entries``, ``excluded_ranges``,
+    ``allow_missing``) and adds the opt-in ``trusted_entry_roots``: the declared
+    entries become static call roots even when no return is proven."""
+    name = spec.get('file')
+    require(isinstance(name, str) and name and PurePosixPath(name).name == name
+            and PureWindowsPath(name).name == name and name not in ('.', '..'),
+            'generated_image_files needs a plain file name')
+    require(isinstance(spec.get('sha256'), str) and len(spec['sha256']) == 64,
+            f'generated_image_files {name}: sha256 is required')
+    require(generated_dir is not None,
+            f'generated_image_files {name}: the profile declares generated images; '
+            'pass --generated-dir with the generator output directory')
+    path = Path(generated_dir) / name
+    require(path.is_file(), f'Generated image missing: {path}')
+    body = path.read_bytes()
+    require(hashlib.sha256(body).hexdigest() == spec['sha256'],
+            f'Generated image bytes differ from the profile: {name}')
+    base = number(spec['load_addr'])
+    require(body and len(body) % 4 == 0 and base % 4 == 0 and in_ram(base, len(body)),
+            f'Generated image outside RAM or unaligned: {name}')
+    return [dict(name=f'GENERATED:{name.upper()}', base=base, body=body, spec=spec,
+                 source_file=f'GENERATED:{name.upper()}', source_offset=0, aliases=[])]
+
+
 def pack_sources(disc, spec):
     """Every member of an offset-indexed LZSS pack decoded and classified."""
     file = spec['file'].upper()
@@ -343,11 +376,12 @@ def pack_sources(disc, spec):
     return sources
 
 
-def positioned_sources(disc, specifications, views=None, ram_bytes=RETAIL_RAM_BYTES):
+def positioned_sources(disc, specifications, views=None, ram_bytes=RETAIL_RAM_BYTES,
+                       generated_dir=None):
     sources = []
     for spec in specifications:
         view = source_view(disc, spec, views)
-        produced = spec_sources(view, spec)
+        produced = spec_sources(view, spec, generated_dir)
         for source in produced:
             base, size = source['base'], len(source['body'])
             require(ram_resolvable(base, size, ram_bytes),
@@ -367,9 +401,16 @@ def positioned_sources(disc, specifications, views=None, ram_bytes=RETAIL_RAM_BY
     return sources
 
 
-def spec_sources(disc, spec):
+def spec_sources(disc, spec, generated_dir=None):
     sources = []
     method = spec['method']
+    if 'trusted_entry_roots' in spec:
+        require(method == 'generated_image_files',
+                'trusted_entry_roots is only valid for generated_image_files')
+        require(isinstance(spec['trusted_entry_roots'], bool),
+                'trusted_entry_roots must be a boolean')
+    if method == 'generated_image_files':
+        return generated_sources(spec, generated_dir)
     if 'interior_entries_by_file' in spec:
         require(method == 'fixed_address_files',
                 'interior_entries_by_file is only valid for fixed_address_files')
@@ -589,8 +630,13 @@ def make_fixed_record(source, disc):
     seeds |= entries
     require(seeds, f"No static entries: {source['name']}")
     page, data = extractor.page_aligned_region(base, body)
-    return extractor.rec(page, data, sorted(seeds), dispatch_extra=sorted(entries | interior_entries(source)),
-                         producer_ranges=[(base, base + len(body))], static_discovery=direct | entries)
+    record = extractor.rec(page, data, sorted(seeds), dispatch_extra=sorted(entries | interior_entries(source)),
+                           producer_ranges=[(base, base + len(body))], static_discovery=direct | entries)
+    if spec.get('trusted_entry_roots'):
+        # Tail-style entries of a generated image (they leave only through `j`
+        # into stock code) are static call roots, not return-proven callables.
+        record['static_call_root_entry_pcs'] = [hex(pc) for pc in sorted(entries)]
+    return record
 
 
 def compose_records(left, right, left_record, right_record, max_gap):
@@ -645,9 +691,10 @@ def mod_package_views(profile, disc, project_root):
     return views
 
 
-def prepare(profile, disc, records, output, views=None):
+def prepare(profile, disc, records, output, views=None, generated_dir=None):
     verify_evidence(disc, profile.get('checks', []), views)
-    sources = positioned_sources(disc, profile['images'], views, main_ram_bytes(profile))
+    sources = positioned_sources(disc, profile['images'], views, main_ram_bytes(profile),
+                                 generated_dir)
     bios = extractor.bios_resident_records() if profile.get('bios_resident') else []
     for record in records:
         if record.get('producer') == 'bios_resident_manifest':
@@ -662,7 +709,7 @@ def prepare(profile, disc, records, output, views=None):
             if (lo, hi) == (source['base'], source['base'] + len(source['body'])):
                 singles[source['name']] = record
     for source in sources:
-        if source['spec']['method'] in ('fixed_address_files', 'fixed_address_extents', 'packed_sector_members', 'sector_extent_members', 'aligned_lzss_banks', 'indexed_lzss_members', 'tagged_relocated_files', 'counted_relocated_members') and source['name'] not in singles:
+        if source['spec']['method'] in ('fixed_address_files', 'fixed_address_extents', 'packed_sector_members', 'sector_extent_members', 'aligned_lzss_banks', 'indexed_lzss_members', 'tagged_relocated_files', 'counted_relocated_members', 'generated_image_files') and source['name'] not in singles:
             record = make_fixed_record(source, disc)
             singles[source['name']] = record
             records.append(record)
@@ -708,7 +755,7 @@ def prepare(profile, disc, records, output, views=None):
             require(profile.get('strict_bounds'), 'Excluded intervals require strict producer bounds')
             eligible = lambda pc: any(lo <= number(pc) < hi for lo, hi in bounds)
             for key in ('function_entry_pcs', 'dispatch_entry_pcs', 'static_dispatch_entry_pcs',
-                        'static_discovery_entry_pcs', 'seeds'):
+                        'static_discovery_entry_pcs', 'static_call_root_entry_pcs', 'seeds'):
                 if key in record:
                     record[key] = [pc for pc in record[key] if eligible(pc)]
             record['static_alias_ranges'] = [alias for alias in record.get('static_alias_ranges', [])
@@ -773,7 +820,8 @@ def game_disc(game_toml, config, cue=None):
     return Path(cue).resolve() if cue else (Path(game_toml).parent / config['game']['disc']).resolve()
 
 
-def extract(profile_path, game_toml, recompiler, output, cue=None, disc=None, profile=None):
+def extract(profile_path, game_toml, recompiler, output, cue=None, disc=None, profile=None,
+            generated_dir=None):
     import tomllib
     config = tomllib.loads(game_toml.read_text(encoding='utf-8-sig'))
     profile = profile or load_profile(profile_path, config)
@@ -797,7 +845,7 @@ def extract(profile_path, game_toml, recompiler, output, cue=None, disc=None, pr
         raise subprocess.CalledProcessError(result.returncode, command)
     views = mod_package_views(profile, disc, game_toml.parent)
     return prepare(profile, disc, json.loads((output / 'generic.json').read_text(encoding='utf-8-sig')),
-                   output, views)
+                   output, views, generated_dir)
 
 
 def audit(game_toml, recompiler, cache, inventory, output, static_dispatch=None, flavor=0):
@@ -1074,6 +1122,9 @@ def run():
     parser.add_argument('--out-dir', type=Path,
                         help='static: directory receiving overlays_static.c and its units '
                              "(default: the directory of the profile's static_output)")
+    parser.add_argument('--generated-dir', type=Path,
+                        help='Directory holding the files of generated_image_files images '
+                             '(required when the profile declares any)')
     parser.add_argument('--cps', action='store_true',
                         help='Emit continuation-passing overlays; must match the runtime build')
     parser.add_argument('--cmake', default='cmake',
@@ -1137,7 +1188,8 @@ def run():
     # Every release extracts again from the supported original disc. A private
     # new work directory excludes runtime caches and incomplete prior attempts.
     work = Path(tempfile.mkdtemp(prefix='disc-aot-', dir=args.work_dir.resolve()))
-    inventory = extract(profile_path, config, recompiler, work, cue=cue, disc=disc, profile=profile)
+    inventory = extract(profile_path, config, recompiler, work, cue=cue, disc=disc, profile=profile,
+                        generated_dir=args.generated_dir.resolve() if args.generated_dir else None)
     print(f"Verified {len(inventory['required_images'])} images / {len(inventory['jobs'])} recipes", flush=True)
     if args.action == 'release':
         require(args.stage is not None, 'release requires --stage')

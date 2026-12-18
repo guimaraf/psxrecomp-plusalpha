@@ -518,7 +518,7 @@ def capture_segment_views(cap: dict,
             view['static_dispatch_entry_pcs'] = respell_list(
                 cap['static_dispatch_entry_pcs'], seg, entries)
         for field in ('executed_pcs', 'observed_pcs', 'function_entry_pcs',
-                      'static_discovery_entry_pcs',
+                      'static_discovery_entry_pcs', 'static_call_root_entry_pcs',
                       'static_call_continuation_pcs'):
             if field in cap:
                 view[field] = respell_list(cap[field], seg)
@@ -2015,6 +2015,8 @@ def classify_overlay_seeds(cap: dict, data: bytes, load_addr: int, size: int,
     captured_function_entries = _parse_addr_list(cap.get('function_entry_pcs', []))
     static_discovery_entries = _parse_addr_list(
         cap.get('static_discovery_entry_pcs', []))
+    static_call_root_entries = _parse_addr_list(
+        cap.get('static_call_root_entry_pcs', []))
     toml_entries = _collect_toml_overlay_entries(toml_doc, load_addr, crc32, data)
     legacy_callable_seeds = {a for a in legacy_seeds
                              if region(a) and _callable_legacy_seed(data, load_addr, a)}
@@ -2131,6 +2133,15 @@ def classify_overlay_seeds(cap: dict, data: bytes, load_addr: int, size: int,
             # Preserve the weaker classification. Overlay mode will perform
             # its ordinary boundary recheck and fail closed if needed.
             include(addr, 'FUNCTION_POINTER_TARGET')
+    # Opt-in (generated images): declared entries that only leave through `j`
+    # never show a return, so the callable proof would demote them. The spec
+    # vouches for them; a valid in-region word is enough.
+    for addr in static_call_root_entries:
+        word = _word_at(data, load_addr, addr)
+        if not region(addr) or word is None or not _is_valid_mips_word(word):
+            excluded[addr] = 'UNKNOWN'
+        else:
+            include(addr, 'STATIC_DISCOVERY_ROOT')
     for addr in toml_entries:
         include(addr, 'TOML_DECLARED_ENTRY')
 
