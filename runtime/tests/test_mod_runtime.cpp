@@ -1658,6 +1658,39 @@ int main(int argc, char** argv) {
               "committed Unicode pack path reloads without corruption");
         mod_runtime_activate_plugins();
         check(hd_root == custom.generic_u8string(), "Unicode pack root survives the complete session cycle");
+        // Command-line choices edit the same selection as the Mods tab.
+        const fs::path spaced = hd_mods / "pack from launcher";
+        fs::create_directories(spaced);
+        write_text(hd_mods / "state.toml", "format_version = 2\n");
+        check(PSXRecompV4::mod_runtime_initialize(hd_mods, "SCUS-94236", 0, {}, &error),
+              "command-line fixture initialize");
+        const auto choose = [&](const char* flag, const std::string& spec) {
+            return PSXRecompV4::mod_runtime_select_from_cli(flag, spec, &error);
+        };
+        check(choose("--mod", "runtime.hd/textures=on") &&
+              choose("--mod-option", "runtime.hd/textures/dump=true") &&
+              choose("--mod-resource", "runtime.hd/textures/pack=" + spaced.string()),
+              "command line sets a feature, an option and a resource");
+        check(!choose("--mod", "runtime.hd/textures=maybe") &&
+              !choose("--mod", "runtime.hd/textures") &&
+              !choose("--mod", "runtime.hd=on") &&
+              !choose("--mod", "runtime.hd/unknown=on") &&
+              !choose("--mod-option", "runtime.hd/textures/dump=sideways") &&
+              !choose("--mod-resource", "runtime.hd/textures/pack=" + (spaced / "gone").string()) &&
+              error.find("--mod-resource") == 0,
+              "command line refuses malformed, unknown and invalid choices");
+        check(PSXRecompV4::mod_runtime_commit(stock_path, &error), "command-line choices commit");
+        PSXRecompV4::ModPackageManager saved(hd_mods);
+        check(saved.scan(&error) && saved.load_state(&error) &&
+              saved.feature_enabled("runtime.hd", "textures") &&
+              saved.feature_option_value("runtime.hd", "textures", "dump") == "true" &&
+              saved.feature_resource_path("runtime.hd", "textures", "pack") == spaced,
+              "command-line choices are saved and refused ones changed nothing");
+        check(PSXRecompV4::mod_runtime_initialize(hd_mods, "SCUS-94236", 0, {}, &error) &&
+              choose("--mod", "runtime.hd/textures=off") &&
+              PSXRecompV4::mod_runtime_commit(stock_path, &error) &&
+              saved.load_state(&error) && !saved.feature_enabled("runtime.hd", "textures"),
+              "command line turns a saved feature off");
     }
     /* A compiled game hook survives mod-plan clearing, but runs only online. */
     check(psx_game_register_netplay_function_entry(

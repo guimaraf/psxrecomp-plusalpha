@@ -17741,6 +17741,10 @@ int main(int argc, char** argv) {
      *   --hidden-window     full presenter in a never-shown window (TCP-driven
      *                       tests of interpolation / render passes)
      *   --headless-opengl   hidden GL context, no audio/controllers; require actual GL
+     *   --mod=<package>/<feature>=on|off
+     *   --mod-option=<package>/<feature>/<option>=<value>
+     *   --mod-resource=<package>/<feature>/<resource>=<path>
+     *                       same choices as the Mods tab (one argument each)
      *   --netplay           enable delay-sync LAN (also PSX_NETPLAY=1)
      *   --net-slot N        local player slot (0|1)
      *   --net-input-player N  host device to sample (0=P1, 1=P2; default auto)
@@ -17750,8 +17754,15 @@ int main(int argc, char** argv) {
      *   --net-session-id N  must match peer (default 1)
      *   <positional>        deprecated alias for --bios
      * No --game-root flag: that remains config-driven. */
+    std::vector<std::pair<std::string, std::string>> cli_mod_choices;
     for (int i = 1; i < argc; i++) {
-        if (std::strcmp(argv[i], "--bios") == 0 && i + 1 < argc) {
+        if (std::strncmp(argv[i], "--mod=", 6) == 0 ||
+            std::strncmp(argv[i], "--mod-option=", 13) == 0 ||
+            std::strncmp(argv[i], "--mod-resource=", 15) == 0) {
+            const std::string arg = argv[i];
+            const size_t eq = arg.find('=');
+            cli_mod_choices.emplace_back(arg.substr(0, eq), arg.substr(eq + 1));
+        } else if (std::strcmp(argv[i], "--bios") == 0 && i + 1 < argc) {
             bios_path = consume_path_arg(i);
             bios_from_cli = true;
             bios_explicit = true;
@@ -18963,6 +18974,14 @@ int main(int argc, char** argv) {
                 game_entry_pc, text_guard_exe_path, &mod_error)) {
             std::fprintf(stderr, "psxrecomp: mods unavailable: %s\n",
                          mod_error.c_str());
+        }
+        /* A choice that does not apply is reported and skipped: a front end
+         * passing a stale id must not stop the game from starting. */
+        for (const auto& [flag, spec] : cli_mod_choices) {
+            std::string choice_error;
+            if (!PSXRecompV4::mod_runtime_select_from_cli(flag, spec, &choice_error))
+                std::fprintf(stderr, "psxrecomp: mod argument ignored: %s\n",
+                             choice_error.c_str());
         }
     }
 

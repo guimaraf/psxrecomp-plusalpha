@@ -19,6 +19,17 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
                             uint32_t game_entry_pc,
                             const std::filesystem::path& exe_path = {},
                             std::string* error = nullptr);
+/* One mod choice from the command line, for front ends that start the game with
+ * arguments (RecompLauncher). Call after mod_runtime_initialize and before the
+ * launcher opens. It edits the same selection as the Mods tab, so the launcher
+ * shows it and the next offline commit saves it.
+ *   --mod           <package>/<feature>=on|off
+ *   --mod-option    <package>/<feature>/<option>=<value>
+ *   --mod-resource  <package>/<feature>/<resource>=<path>
+ * On failure the selection is unchanged and `error` says why. */
+bool mod_runtime_select_from_cli(const std::string& flag,
+                                 const std::string& spec,
+                                 std::string* error = nullptr);
 bool mod_runtime_commit(const std::filesystem::path& disc_path = {},
                         std::string* error = nullptr,
                         bool save_selection = true);

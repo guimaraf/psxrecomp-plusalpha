@@ -1609,6 +1609,46 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
     return true;
 }
 
+bool mod_runtime_select_from_cli(const std::string& flag,
+                                 const std::string& spec,
+                                 std::string* error) {
+    auto fail = [&](const std::string& message) {
+        if (error) *error = flag + " " + spec + ": " + message;
+        return false;
+    };
+    if (!state().initialized) return fail("mods are not available");
+    const bool feature_flag = flag == "--mod";
+    if (!feature_flag && flag != "--mod-option" && flag != "--mod-resource")
+        return fail("unknown mod argument");
+    const size_t eq = spec.find('=');
+    if (eq == std::string::npos) return fail("expected <target>=<value>");
+    const std::string value = spec.substr(eq + 1);
+    std::vector<std::string> ids;
+    std::istringstream target(spec.substr(0, eq));
+    for (std::string id; std::getline(target, id, '/'); ) ids.push_back(id);
+    if (ids.size() != (feature_flag ? 2u : 3u))
+        return fail(feature_flag ? "expected <package>/<feature>"
+                                 : "expected <package>/<feature>/<id>");
+    int ok = 0;
+    if (feature_flag) {
+        if (value != "on" && value != "off") return fail("expected on or off");
+        ok = feature_enable_impl(ids[0].c_str(), ids[1].c_str(), value == "on");
+    } else if (flag == "--mod-option") {
+        ok = feature_set_option_impl(ids[0].c_str(), ids[1].c_str(),
+                                     ids[2].c_str(), value.c_str());
+    } else {
+        ok = mutate([&](std::string& reason) {
+            /* argv bytes, the same conversion --disc uses. */
+            return state().manager.set_feature_resource_path(
+                ids[0], ids[1], ids[2], std::filesystem::path(value), &reason);
+        });
+    }
+    if (ok) return true;
+    const std::string reason = state().error;
+    state().error.clear();  /* reported here, not in the launcher's Mods tab */
+    return fail(reason);
+}
+
 bool mod_runtime_clear_for_netplay(std::string* error) {
     psx_mod_netplay_set_active(0);
     (void)psx_mod_netplay_set_options_identity("");
