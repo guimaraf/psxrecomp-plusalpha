@@ -5503,6 +5503,16 @@ static std::string default_input_ini_text(void) {
         "rs_right = rightx+\n";
 }
 
+/* keybinds.ini lives in the game folder, where the launcher saves it. In an AppImage argv[0] is inside the read-only
+ * mount instead, so outside Windows the game folder is passed explicitly. */
+static void init_keybinds(const char* argv0) {
+#ifdef _WIN32
+    psx_keybinds_init(argv0);
+#else
+    psx_keybinds_init((exe_dir_from_argv(argv0) / "").string().c_str());
+#endif
+}
+
 static void load_input_config(const char* argv0) {
     set_default_controller_mapping();
 
@@ -5512,13 +5522,13 @@ static void load_input_config(const char* argv0) {
     if (!fs::exists(config_path, ec)) {
         std::ofstream out(config_path, std::ios::binary);
         if (out) out << default_input_ini_text();
-        psx_keybinds_init(argv0);
+        init_keybinds(argv0);
         return;
     }
 
     std::ifstream in(config_path);
     if (!in) {
-        psx_keybinds_init(argv0);
+        init_keybinds(argv0);
         return;
     }
 
@@ -5586,7 +5596,7 @@ static void load_input_config(const char* argv0) {
      * from input.ini's gamepad map. Loads the user's map (or writes defaults on
      * first run). The launcher may have just edited+saved this file; we re-read
      * it here so the runtime always reflects the current bindings. */
-    psx_keybinds_init(argv0);
+    init_keybinds(argv0);
 }
 
 static PsxJogconFfbBackend player_ffb_backend(PlayerInput& p) {
@@ -17547,7 +17557,7 @@ static void host_pause_service(void) {
         std::fprintf(stdout, "psxrecomp: in-game menu disc %d -> %d\n", disc, rc);
     }
     if (g_ovl_reload_binds.exchange(0)) {
-        psx_keybinds_init(g_ovl_argv0.c_str());
+        init_keybinds(g_ovl_argv0.c_str());
         load_input_config(g_ovl_argv0.c_str());
     }
 #if defined(RECOMP_LAUNCHER) && defined(PSX_HAS_RECOMP_NET) && defined(PSX_HAS_LOBBY_CLIENT)
@@ -22346,7 +22356,7 @@ soft_return_lobby:
             /* The rematch launcher can rebind keys just like the first-boot
              * one; the first-boot path re-reads keybinds.ini after the
              * launcher returns, and so must this one. */
-            psx_keybinds_init(argv[0]);
+            init_keybinds(argv[0]);
             host_volume_set(ls.volume);
             if (rui_out_disc[0]) {
                 resolved_disc = normalize_disc_path_for_launch(rui_out_disc);
