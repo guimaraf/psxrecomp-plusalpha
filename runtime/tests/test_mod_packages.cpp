@@ -663,6 +663,57 @@ int main() {
     check(resource_reload.resolve("SLUS-TEST").ok,
           "required enabled resources must resolve after selecting a path");
 
+    /* Two packages naming the same verified donor share one snapshot, and a
+     * later resolution reuses it while the first plan is alive. */
+    {
+        const fs::path shared_root = root / "shared-media";
+        std::vector<uint8_t> donor(1024 * 1024 + 4, 0x5a);
+        const fs::path donor_path = shared_root / "donor.bin";
+        const fs::path copy_path = shared_root / "copy.bin";
+        fs::create_directories(shared_root, ec);
+        for (const fs::path& path : {donor_path, copy_path})
+            std::ofstream(path, std::ios::binary).write(
+                reinterpret_cast<const char*>(donor.data()),
+                static_cast<std::streamsize>(donor.size()));
+        ModPackageManager shared(shared_root);
+        for (const char* id : {"donor.a", "donor.b"})
+            write_text(shared_root / "packages" / id / "1.0.0/manifest.toml",
+                       std::string("format_version = 8\nid = \"") + id +
+                           "\"\nversion = \"1.0.0\"\nname = \"Donor\"\n"
+                           "resolver = \"declarative\"\n"
+                           "[[target]]\ngame_id = \"SLUS-TEST\"\n"
+                           "[[feature]]\nid = \"use\"\nname = \"Use\"\n"
+                           "[[resource]]\nfeature = \"use\"\nid = \"disc\"\n"
+                           "label = \"Disc\"\nformat = \"file\"\nrequired = true\n"
+                           "size = " + std::to_string(donor.size()) +
+                           "\nsha256 = \"" + sha256_hex(donor) + "\"\n");
+        check(shared.scan(&error), error.c_str());
+        for (const char* id : {"donor.a", "donor.b"}) {
+            check(shared.set_feature_enabled(id, "use", true, &error), error.c_str());
+            check(shared.set_feature_resource_path(id, "use", "disc", donor_path, &error),
+                  error.c_str());
+        }
+        const ModResolution both = shared.resolve("SLUS-TEST");
+        check(both.ok && both.resources.size() == 2 && both.resources[0].bytes &&
+                  both.resources[0].bytes == both.resources[1].bytes,
+              "packages selecting the same donor share one snapshot");
+        const ModResolution again = shared.resolve("SLUS-TEST");
+        check(again.ok && both.ok && again.resources.size() == 2 &&
+                  again.resources[0].bytes == both.resources[0].bytes &&
+                  again.fingerprint == both.fingerprint,
+              "a later resolution reuses the live snapshot and keeps its identity");
+        check(shared.set_feature_resource_path("donor.b", "use", "disc", copy_path, &error),
+              error.c_str());
+        const ModResolution apart = shared.resolve("SLUS-TEST");
+        check(apart.ok && apart.resources.size() == 2 &&
+                  apart.resources[0].bytes != apart.resources[1].bytes &&
+                  *apart.resources[0].bytes == *apart.resources[1].bytes,
+              "different files are verified separately");
+        fs::remove(copy_path, ec);
+        check(!shared.resolve("SLUS-TEST").ok,
+              "a missing donor still rejects the package that selected it");
+    }
+
     /* A package-relative default supplies a required folder the package
      * ships; a player selection still wins, and clearing it restores it. */
     const fs::path default_pack = root / "installed/default-resource.mod/1.0.0/pack";

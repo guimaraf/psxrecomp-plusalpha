@@ -950,6 +950,14 @@ valid until the committed plan is replaced or cleared. Decode into host or
 enhancement memory and rebuild derived data when activation changes; never
 reopen the owner path as a substitute for the verified snapshot.
 
+Packages that select the same file with the same `format`, `size` and `sha256`
+share one snapshot within a plan. Media of 1 MiB or more is also reused by a
+later resolution while a committed plan still owns it, so Play followed by boot
+reads a donor disc once. Reuse requires the selected file (and every file its
+CUE names) to keep the same host file identity, including change time; hosts
+that cannot vouch for that identity read and verify the media again. The runtime
+keeps no media of its own: bytes are freed with the last plan that uses them.
+
 An activation callback can mount a slice of its verified resource for native CD
 streaming with `psx_mod_append_disc_extent(id, byte_offset, sector_count, &lba)`.
 The slice contains 2336-byte Mode-2 sectors beginning at the duplicated XA

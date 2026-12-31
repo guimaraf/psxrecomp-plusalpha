@@ -3674,20 +3674,23 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
     ModBuiltinResolverContext resolver_context;
     resolver_context.active_packages = &active;
     resolver_context.selections = &selections;
+    /* One snapshot per distinct file for the whole plan: packages that declare
+     * the same donor share its bytes instead of each reading and holding it. */
+    using ResourceKey = std::tuple<fs::path, std::string, uint64_t, std::string>;
+    std::map<ResourceKey, std::shared_ptr<const std::vector<uint8_t>>>
+        resource_snapshots;
     for (const ModPackage* package : result.ordered) {
         const auto selected_it = selections.find(package->id);
         const ModSelection blank;
         const ModSelection& selected =
             selected_it == selections.end() ? blank : selected_it->second;
-        std::map<std::pair<std::string,std::string>,
-                 std::shared_ptr<const std::vector<uint8_t>>> resource_snapshots;
         auto load_resource = [&](const ModResource& resource,
                                  std::shared_ptr<const std::vector<uint8_t>>& bytes,
                                  std::string& reason) {
-            const auto key=std::make_pair(resource.feature_id,resource.id);
+            const fs::path path=effective_resource_path(*package,selected,resource.feature_id,resource.id);
+            const ResourceKey key{path,resource.format,resource.size,resource.sha256};
             const auto found=resource_snapshots.find(key);
             if(found!=resource_snapshots.end()) { bytes=found->second; return true; }
-            const auto path=effective_resource_path(*package,selected,resource.feature_id,resource.id);
             if(!load_mod_media(path,resource.format,resource.size,resource.sha256,bytes,&reason))
                 return false;
             resource_snapshots.emplace(key,bytes);

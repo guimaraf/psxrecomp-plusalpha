@@ -1,4 +1,6 @@
 #include "mod_media.h"
+#include "cue_sheet.h"
+#include "host_file_identity.h"
 #include "iso_reader.h"
 #include "psx_sha256.h"
 
@@ -6,6 +8,9 @@
 #include <array>
 #include <cstring>
 #include <fstream>
+#include <iterator>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 
 namespace PSXRecompV4 {
@@ -31,6 +36,51 @@ void read_disc_sector(PS1::ISOReader& reader, uint32_t lba, uint8_t* out) {
         throw std::runtime_error("cannot read donor volume sector");
     }
 }
+
+/* A verified snapshot stays reusable for as long as a plan still owns it, so
+ * committing the same selection again (launcher Play, then boot) does not read
+ * and hash a whole donor disc twice. Only weak references are kept here: the
+ * bytes are freed with the last plan that uses them. */
+using MediaBytes = std::vector<uint8_t>;
+std::mutex snapshot_mutex;
+std::map<std::string, std::weak_ptr<const MediaBytes>> snapshots;
+
+/* Small media is cheaper to read again than to track. */
+constexpr uint64_t kMinSharedBytes = 1024 * 1024;
+
+/* Names the request and the current state of every file behind it. Empty when
+ * the host cannot vouch for a file; such media is always read again. */
+std::string snapshot_key(const std::filesystem::path& path,
+                         const std::string& format, uint64_t expected_size,
+                         const std::string& expected_sha256) {
+    if (expected_size < kMinSharedBytes) return {};
+    std::string stamp;
+    if (!host_file_identity(path, stamp)) return {};
+    std::string key = format + '\n' + std::to_string(expected_size) + '\n' +
+                      expected_sha256 + '\n' + stamp + '\n';
+    if (path_has_extension_ci(path, ".cue")) {
+        for (const CueFileRef& file : parse_cue_sheet(path).files) {
+            if (!host_file_identity(file.path, stamp)) return {};
+            key += stamp + '\n';
+        }
+    }
+    return key;
+}
+
+std::shared_ptr<const MediaBytes> find_snapshot(const std::string& key) {
+    if (key.empty()) return {};
+    std::lock_guard<std::mutex> lock(snapshot_mutex);
+    const auto found = snapshots.find(key);
+    return found == snapshots.end() ? nullptr : found->second.lock();
+}
+
+void remember_snapshot(const std::string& key,
+                       const std::shared_ptr<const MediaBytes>& bytes) {
+    std::lock_guard<std::mutex> lock(snapshot_mutex);
+    for (auto it = snapshots.begin(); it != snapshots.end();)
+        it = it->second.expired() ? snapshots.erase(it) : std::next(it);
+    snapshots[key] = bytes;
+}
 } // namespace
 
 bool load_mod_media(const std::filesystem::path& path,
@@ -47,6 +97,9 @@ bool load_mod_media(const std::filesystem::path& path,
                          [](char c) { return (c >= '0' && c <= '9') ||
                                              (c >= 'a' && c <= 'f'); }))
             throw std::runtime_error("invalid donor size or SHA-256");
+        const std::string key =
+            snapshot_key(path, format, expected_size, expected_sha256);
+        if ((bytes = find_snapshot(key))) return true;
         auto data = std::make_shared<std::vector<uint8_t>>();
         if (format == "psx-disc") {
             PS1::ISOReader reader;
@@ -109,8 +162,13 @@ bool load_mod_media(const std::filesystem::path& path,
         if (actual != expected_sha256)
             throw std::runtime_error("donor SHA-256 does not match");
         bytes = std::move(data);
+        /* Not reusable if a file changed while it was being read. */
+        if (!key.empty() &&
+            key == snapshot_key(path, format, expected_size, expected_sha256))
+            remember_snapshot(key, bytes);
         return true;
     } catch (const std::exception& e) {
+        bytes.reset();
         if (error) *error = e.what();
         return false;
     }

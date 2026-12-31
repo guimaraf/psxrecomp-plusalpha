@@ -1,10 +1,12 @@
 #include "mod_media.h"
 #include "psx_sha256.h"
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace PSXRecompV4;
@@ -109,6 +111,49 @@ int main(int argc, char** argv) {
     write(disc, iso);
     check(load_mod_media(disc, "psx-disc", iso.size(), hash(iso), bytes, &error) && *bytes == iso,
           "mixed-mode volume size may extend beyond data track");
+
+    /* Large media: one read while a plan owns the bytes, none after it. */
+    std::vector<uint8_t> volume(600 * 2048);
+    std::copy(iso.begin() + pvd, iso.begin() + pvd + 2048, volume.begin() + pvd);
+    volume[pvd + 80] = volume[pvd + 87] = 0x58;
+    volume[pvd + 81] = volume[pvd + 86] = 0x02;
+    volume.back() = 0x11;
+    const auto volume_hash = hash(volume);
+    std::vector<uint8_t> volume_raw(600 * 2352);
+    for (unsigned i = 0; i < 600; ++i) {
+        volume_raw[i * 2352 + 15] = 2;
+        std::copy_n(volume.begin() + i * 2048, 2048, volume_raw.begin() + i * 2352 + 24);
+    }
+    const auto big_bin = root / "disc.bin", big_cue = root / "disc.cue";
+    write(big_bin, volume_raw);
+    {
+        std::ofstream out(big_cue);
+        out << "FILE \"disc.bin\" BINARY\n TRACK 01 MODE2/2352\n INDEX 01 00:00:00\n";
+    }
+    std::shared_ptr<const std::vector<uint8_t>> first, second;
+    check(load_mod_media(big_cue, "psx-disc", volume.size(), volume_hash, first, &error) &&
+              *first == volume, "large volume");
+    check(load_mod_media(big_cue, "psx-disc", volume.size(), volume_hash, second, &error) &&
+              second == first, "owned snapshot is shared instead of read again");
+    check(!load_mod_media(big_cue, "psx-disc", volume.size(), std::string(64, '0'), second, &error) &&
+              !second, "a different expected hash never reuses a snapshot");
+    /* Same size, other bytes: only the BIN behind the CUE changes. */
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    volume_raw[599 * 2352 + 24] ^= 1;
+    write(big_bin, volume_raw);
+    check(!load_mod_media(big_cue, "psx-disc", volume.size(), volume_hash, second, &error) &&
+              !second, "a changed BIN is read and rejected while the old snapshot lives");
+    check(*first == volume, "changed BIN leaves the owned snapshot intact");
+    volume_raw[599 * 2352 + 24] ^= 1;
+    write(big_bin, volume_raw);
+    const std::weak_ptr<const std::vector<uint8_t>> released = first;
+    first.reset();
+    check(released.expired(), "the reader keeps no donor bytes of its own");
+    check(load_mod_media(big_cue, "psx-disc", volume.size(), volume_hash, second, &error) &&
+              *second == volume, "released snapshot is read again");
+    fs::remove(big_bin);
+    check(!load_mod_media(big_cue, "psx-disc", volume.size(), volume_hash, first, &error) &&
+              !first, "a removed BIN is not hidden by a live snapshot");
     for (const char* file : {"rom.z64", "disc.iso", "disc.bin", "disc.cue", "audio.bin"})
         fs::remove(root / file);
     fs::remove(root);
