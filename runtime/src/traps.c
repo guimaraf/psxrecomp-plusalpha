@@ -210,8 +210,6 @@ void psx_ra_tripwire(CPUState *cpu, uint32_t prev_ra, uint32_t pc, uint32_t site
 }
 
 static void trap_crash(const char* msg) {
-    FILE* cf = fopen("psx_crash.txt", "w");
-    if (cf) { fprintf(cf, "%s\n", msg); fclose(cf); }
     /* Full ring dump, then halt-and-serve (debug builds) / exit(1)
      * (release). Never returns — call sites' trailing exit(1) are
      * unreachable belt-and-braces. */

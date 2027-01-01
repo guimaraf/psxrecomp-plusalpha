@@ -1,11 +1,19 @@
 ﻿#ifndef PSXRECOMP_CRASH_TRACE_H
 #define PSXRECOMP_CRASH_TRACE_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* Reports are written to this folder (logs/ beside the executable), or to the
+ * working directory when it is never set. Call before the handlers. */
+#define PSX_LOG_PATH_MAX 1200
+void psx_set_log_dir(const char *dir);
+/* Writes <log folder>/<name> to out and returns out. */
+const char *psx_log_path(const char *name, char *out, size_t cap);
 
 /* Install signal/SEH/atexit handlers. Call once early in main(). */
 void psx_crash_trace_install_handlers(void);

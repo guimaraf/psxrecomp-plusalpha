@@ -88,7 +88,7 @@ static DWORD  s_main_thread_id = 0;
 static int    s_sym_initialized = 0;
 #endif
 
-static char s_hb_file[96] = "psx_freeze_heartbeat.json";
+static char s_hb_file[PSX_LOG_PATH_MAX] = "psx_freeze_heartbeat.json";
 
 static unsigned long heartbeat_process_id(void) {
 #ifdef _WIN32
@@ -536,17 +536,19 @@ static int freeze_dump_write(long long wall, uint64_t frame, uint64_t cyc,
         return 0;
 #endif
 
-    char path[128];
+    char name[128];
+    char path[PSX_LOG_PATH_MAX];
     char process_backend[80];
     snprintf(process_backend, sizeof(process_backend), "%s_%lu", s_backend,
              heartbeat_process_id());
     uint32_t sequence = s_dump_sequence++;
-    if (!freeze_dump_format_path(path, sizeof(path), process_backend, wall, sequence)) {
+    if (!freeze_dump_format_path(name, sizeof(name), process_backend, wall, sequence)) {
         freeze_dump_unlock();
         return 0;
     }
+    psx_log_path(name, path, sizeof(path));
 
-    char partial_path[144];
+    char partial_path[PSX_LOG_PATH_MAX + 16];
     snprintf(partial_path, sizeof(partial_path), "%s.partial", path);
     FILE *f = fopen(partial_path, "wb");
     if (!f) { freeze_dump_unlock(); return 0; }
@@ -1113,7 +1115,7 @@ static void heartbeat_write(void) {
     /* Atomic overwrite via .tmp + rename. Avoids a reader catching a
      * mid-write file and parsing partial JSON. Cheap on Windows
      * (MoveFileEx with REPLACE_EXISTING). */
-    char tmp_path[112];
+    char tmp_path[PSX_LOG_PATH_MAX + 16];
     snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", s_hb_file);
 
     FILE *f = fopen(tmp_path, "wb");
@@ -1147,8 +1149,11 @@ void freeze_heartbeat_start(const char *backend_label) {
      * one extra thread — small enough to keep in production builds for
      * crash forensics. */
     if (s_started) return;
-    snprintf(s_hb_file, sizeof(s_hb_file), "psx_freeze_heartbeat_%lu.json",
-             heartbeat_process_id());
+    {
+        char name[96];
+        snprintf(name, sizeof(name), "psx_freeze_heartbeat_%lu.json", heartbeat_process_id());
+        psx_log_path(name, s_hb_file, sizeof(s_hb_file));
+    }
     if (backend_label && backend_label[0]) {
         size_t n = strlen(backend_label);
         if (n >= sizeof(s_backend)) n = sizeof(s_backend) - 1;

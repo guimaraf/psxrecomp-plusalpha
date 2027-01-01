@@ -77,6 +77,8 @@ namespace PSXRecompV4 {
 static std::filesystem::path exe_dir_from_argv(const char* dir) {
     return std::filesystem::path(dir);
 }
+// Nothing installed beside the executable: the sidecars decide.
+static std::filesystem::path installed_path_for(const char*, const std::string&) { return {}; }
 static std::filesystem::path sidecar_cfg_path(const char* dir, const char* filename) {
     return exe_dir_from_argv(dir) / filename;
 }

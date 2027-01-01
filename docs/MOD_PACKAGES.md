@@ -24,7 +24,9 @@ Two catalog roots sit beside the executable, split by who owns the files:
                tree, so nothing a player owns may live here.
   installed/   launcher-owned — .psxmod archives installed through the Mods
                manager. No build ever touches this tree.
-  state.toml   user selection state (enabled features, option values).
+  state.toml   user selection state (enabled features, option values). The
+               runtime keeps it in config/mods.toml instead (PLAYER_FILES.md);
+               this is the default for other hosts and the tests.
 ```
 
 Both roots use the same `<package-id>/<version>/manifest.toml` layout and are

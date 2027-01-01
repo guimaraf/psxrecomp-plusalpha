@@ -461,6 +461,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
     ${PSXRECOMP_ROOT}/runtime/src/psx_sha256.c
     ${PSXRECOMP_ROOT}/runtime/src/disc_identity.cpp
     ${PSXRECOMP_ROOT}/runtime/src/disc_install.cpp
+    ${PSXRECOMP_ROOT}/runtime/src/player_files.cpp
     ${PSXRECOMP_ROOT}/runtime/src/cue_sheet.cpp
     ${PSXRECOMP_ROOT}/runtime/src/disc_path.cpp
     ${PSXRECOMP_ROOT}/runtime/src/cdrom.c
@@ -1826,7 +1827,11 @@ function(psxrecomp_add_runtime_target target)
             if(CMAKE_RC_COMPILER)
                 string(REPLACE "\\" "/" _psxrt_ico_fwd "${PSXRT_APP_ICON}")
                 set(_psxrt_rc "${CMAKE_CURRENT_BINARY_DIR}/${target}_app_icon.rc")
-                file(WRITE "${_psxrt_rc}" "IDI_ICON1 ICON \"${_psxrt_ico_fwd}\"\n")
+                # The manifest makes narrow paths UTF-8, so fopen() and friends
+                # work when the game folder name has accents.
+                file(WRITE "${_psxrt_rc}"
+                    "IDI_ICON1 ICON \"${_psxrt_ico_fwd}\"\n"
+                    "1 24 \"${PSXRECOMP_ROOT}/runtime/utf8.manifest\"\n")
                 # The icon has no dependency on runtime macros or headers.
                 # Compile it separately: windres launches a preprocessor through
                 # a shell, which cannot round-trip the executable's quoted

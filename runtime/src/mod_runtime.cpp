@@ -1513,6 +1513,10 @@ bool mod_runtime_netplay_content_negotiation() {
  * API answers (defined with the overrides below). */
 void reset_live_option_overrides();
 
+void mod_runtime_set_state_path(const std::filesystem::path& path) {
+    state().manager.set_state_path(path);
+}
+
 bool mod_runtime_initialize(const std::filesystem::path& root,
                             const std::string& game_id,
                             uint32_t game_entry_pc,

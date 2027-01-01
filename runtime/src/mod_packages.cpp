@@ -2820,7 +2820,7 @@ bool ModPackageManager::scan(std::string* error) {
 bool ModPackageManager::load_state(std::string* error) {
     selections_.clear();
     sources_.clear();
-    const fs::path path = root_ / "state.toml";
+    const fs::path path = state_path();
     if (!fs::exists(path)) return true;
     try {
         const toml::value cfg = toml::parse(path.string());
@@ -2909,13 +2909,13 @@ bool ModPackageManager::load_state(std::string* error) {
 
 bool ModPackageManager::save_state(std::string* error) const {
     std::error_code ec;
-    fs::create_directories(root_, ec);
+    fs::create_directories(state_path().parent_path(), ec);
     if (ec) {
-        set_error(error, "cannot create mods directory: " + ec.message());
+        set_error(error, "cannot create the folder for mod choices: " + ec.message());
         return false;
     }
-    const fs::path temp = root_ / "state.toml.tmp";
-    const fs::path final = root_ / "state.toml";
+    const fs::path final = state_path();
+    const fs::path temp = fs::path(final).concat(".tmp");
     std::ofstream out(temp, std::ios::trunc);
     if (!out) {
         set_error(error, "cannot write " + temp.string());

@@ -46,7 +46,18 @@
                             * (interpreter-only) run into its own report */
 
 /* Output path — overwritten per dump. */
-static const char *kReportPath = "psx_last_run_report.json";
+static const char *kReportName = "psx_last_run_report.json";
+
+static char s_log_dir[PSX_LOG_PATH_MAX - 128];
+
+void psx_set_log_dir(const char *dir) {
+    snprintf(s_log_dir, sizeof(s_log_dir), "%s", dir ? dir : "");
+}
+
+const char *psx_log_path(const char *name, char *out, size_t cap) {
+    snprintf(out, cap, "%s%s%s", s_log_dir, s_log_dir[0] ? "/" : "", name);
+    return out;
+}
 
 /* Build identity, embedded into every report so a user-submitted crash can be
  * correlated to an exact build (issue #1 reports had no version field). The git
@@ -356,6 +367,7 @@ static void append_native_stack(char *buf, size_t cap, size_t *pos, uintptr_t st
 void psx_crash_trace_dump(const char *reason, void *seh_info) {
     /* Pre-allocate large stack buffer; avoid heap on SEH path. */
     static char buf[8 * 1024 * 1024]; /* 8 MB */
+    static char report_path[PSX_LOG_PATH_MAX];
     size_t pos = 0;
 
     /* Header */
@@ -727,7 +739,7 @@ void psx_crash_trace_dump(const char *reason, void *seh_info) {
     {
         size_t safe_pos = pos;
         append_str(buf, sizeof(buf), &safe_pos, "  \"native_stack\": null\n}\n");
-        FILE *pf = fopen(kReportPath, "wb");
+        FILE *pf = fopen(psx_log_path(kReportName, report_path, sizeof(report_path)), "wb");
         if (pf) { fwrite(buf, 1, safe_pos, pf); fclose(pf); }
 
         uintptr_t sp = 0;
@@ -835,7 +847,7 @@ void psx_crash_trace_dump(const char *reason, void *seh_info) {
     append_str(buf, sizeof(buf), &pos, "}\n");
 
     /* Write to file. Overwrite previous report. */
-    FILE *f = fopen(kReportPath, "wb");
+    FILE *f = fopen(psx_log_path(kReportName, report_path, sizeof(report_path)), "wb");
     if (f) {
         fwrite(buf, 1, pos, f);
         fclose(f);
@@ -857,6 +869,12 @@ void psx_fatal_halt(const char *reason) {
     if (!s_halted) {
         s_halted = 1;
         g_psx_fatal_reason = reason ? reason : "(fatal)";
+        /* One line, for when stderr is lost. */
+        {
+            char crash_path[PSX_LOG_PATH_MAX];
+            FILE *cf = fopen(psx_log_path("psx_crash.txt", crash_path, sizeof(crash_path)), "w");
+            if (cf) { fprintf(cf, "%s\n", g_psx_fatal_reason); fclose(cf); }
+        }
         psx_crash_trace_dump(g_psx_fatal_reason, NULL);
         freeze_heartbeat_fatal_dump(g_psx_fatal_reason);
     }

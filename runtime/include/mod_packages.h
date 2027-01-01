@@ -466,6 +466,11 @@ public:
 
     void set_root(std::filesystem::path mods_root);
     const std::filesystem::path& root() const { return root_; }
+    /* The player's choices. Kept across set_root(); <root>/state.toml if unset. */
+    void set_state_path(std::filesystem::path path) { state_path_ = std::move(path); }
+    std::filesystem::path state_path() const {
+        return state_path_.empty() ? root_ / "state.toml" : state_path_;
+    }
     /* Developer-channel features are stripped at scan and install time unless
      * this is set. Defaults to kDeveloperChannelDefault; tests set it
      * explicitly so they exercise both a local and a release build. */
@@ -601,6 +606,7 @@ private:
         std::vector<std::string>* errors) const;
 
     std::filesystem::path root_;
+    std::filesystem::path state_path_;
     bool developer_channel_ = kDeveloperChannelDefault;
     std::vector<std::string> scan_errors_;
     std::map<std::string, std::map<std::string, ModPackage>> packages_;

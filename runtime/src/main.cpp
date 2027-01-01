@@ -119,6 +119,7 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "host_sampler.h"
 #include "crash_trace.h"
 #include "freeze_heartbeat.h"
+#include "player_files.h"
 #include "config_loader.h"
 #include "quality_presets.h"
 #include "game_mode.h"
@@ -1671,7 +1672,7 @@ static void quality_startup(PSXRecompV4::GameConfig& gc,
                      "made; your Custom settings are kept (Re-detect in Settings -> Display)\n");
     if (g_quality.persist && !us.parse_error) {
         psxq::record(us, g_quality);
-        if (!PSXRecompV4::save_user_settings(settings_path, us))
+        if (!PSXRecompV4::save_player_settings(settings_path, us))
             std::fprintf(stderr, "psxrecomp: could not save the graphics preset to %s\n",
                          settings_path.string().c_str());
     }
@@ -1704,7 +1705,7 @@ static bool quality_save_user_settings(const std::filesystem::path& path,
     }
     g_quality_edit = psxq::Edit::NONE;
     g_quality_picked = PSX_QUALITY_NONE;
-    return PSXRecompV4::save_user_settings(path, us);
+    return PSXRecompV4::save_player_settings(path, us);
 }
 
 static void quality_apply_video_globals(const PSXRecompV4::RuntimeConfig& r) {
@@ -3010,8 +3011,13 @@ static std::filesystem::path resolve_existing_runtime_path(const char* requested
     return {};
 }
 
+/* A file the game or the launcher writes for the player (config/). */
+static std::filesystem::path player_file(const char* argv0, const char* filename) {
+    return PSXRecompV4::player_config_path(exe_dir_from_argv(argv0), filename);
+}
+
 static std::filesystem::path sidecar_cfg_path(const char* argv0, const char* filename) {
-    return exe_dir_from_argv(argv0) / filename;
+    return player_file(argv0, filename);
 }
 
 /* Relative paths in settings.toml and the bios.cfg / disc.cfg sidecars are
@@ -5536,21 +5542,16 @@ static std::string default_input_ini_text(void) {
         "rs_right = rightx+\n";
 }
 
-/* keybinds.ini lives in the game folder, where the launcher saves it. In an AppImage argv[0] is inside the read-only
- * mount instead, so outside Windows the game folder is passed explicitly. */
+/* The same keybinds.ini the launcher saves. */
 static void init_keybinds(const char* argv0) {
-#ifdef _WIN32
-    psx_keybinds_init(argv0);
-#else
-    psx_keybinds_init((exe_dir_from_argv(argv0) / "").string().c_str());
-#endif
+    psx_keybinds_init(player_file(argv0, "").string().c_str());
 }
 
 static void load_input_config(const char* argv0) {
     set_default_controller_mapping();
 
     namespace fs = std::filesystem;
-    fs::path config_path = exe_dir_from_argv(argv0) / "input.ini";
+    fs::path config_path = player_file(argv0, "input.ini");
     std::error_code ec;
     if (!fs::exists(config_path, ec)) {
         std::ofstream out(config_path, std::ios::binary);
@@ -11852,9 +11853,7 @@ namespace {
      * each was launched from, so the registry is anchored to the executable's
      * directory rather than to the cwd. */
     std::filesystem::path ae_np_lan_file() {
-        const auto exe = exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : "");
-        if (exe.empty()) return std::filesystem::current_path() / "netplay_lan_lobby.txt";
-        return exe / "netplay_lan_lobby.txt";
+        return player_file(g_lnch_argv0, "netplay_lan_lobby.txt");
     }
 
     static void ae_np_lan_sock_set_broadcast(AeLanSock s) {
@@ -14033,13 +14032,13 @@ namespace {
     int ae_np_account_set_handle(void*, const char* h) { return rnet_account_set_handle(h); }
 
     /* Point the account client at the lobby host. The rule (resolved URL,
-     * once per URL, secret anchored to the exe dir) lives in recomp-ui, shared
+     * once per URL, secret kept in config/) lives in recomp-ui, shared
      * with recomp_netplay_host.c. The URL is ae_np_default_url, NOT the raw
      * g_lnch_lobby_url: that is empty until a player saves one, which left the
      * auth host blank and every sign-in "could not reach the lobby server". */
     static int ae_np_exe_dir_path(void*, const char* leaf, char* out, size_t cap) {
         const std::string p =
-            (exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : "") / leaf).string();
+            player_file(g_lnch_argv0, leaf).string();
         if (p.size() + 1 > cap) return 0;
         std::memcpy(out, p.c_str(), p.size() + 1);
         return 1;
@@ -14522,7 +14521,7 @@ namespace {
             settings.netplay_lobby_url = lobby_url;
             settings.has_netplay_lobby_url = true;
         }
-        PSXRecompV4::save_user_settings(g_lnch_settings_path, settings);
+        PSXRecompV4::save_player_settings(g_lnch_settings_path, settings);
     }
 
     void ae_np_set_lobby_url(void*, const char* url) {
@@ -16866,9 +16865,8 @@ namespace {
 #endif
 
     void ae_rui_set_sidecar_paths(const char* argv0) {
-        const auto exe = exe_dir_from_argv(argv0 ? argv0 : "");
-        g_rui_keybinds_path = (exe / "keybinds.ini").string();
-        g_rui_config_ini_path = (exe / "config.ini").string();
+        g_rui_keybinds_path = player_file(argv0, "keybinds.ini").string();
+        g_rui_config_ini_path = player_file(argv0, "config.ini").string();
     }
 
 #if defined(RECOMP_LAUNCHER_HAS_OFFLINE_PLAYER_NAMES)
@@ -17485,11 +17483,10 @@ void ovl_draw(int w, int h, void*) {
 static void recomp_overlay_setup(const char* argv0, const std::string& title) {
 #ifdef PSX_HAS_UI_NAMEPLATES
     if (g_gl_active && !g_headless && !g_nameplates_on && g_psx_nameplate_provider) {
-        const auto dir = exe_dir_from_argv(argv0);
         if (g_psx_nameplate_provider->configure(g_player_nameplates_enabled ? 1 : 0)) {
             // Each new session reads the last explicit Save, including when
             // the launcher was skipped. Netplay supplies its own names later.
-            const auto saved = PSXRecompV4::load_user_settings(dir / "settings.toml");
+            const auto saved = PSXRecompV4::load_user_settings(player_file(argv0, "settings.toml"));
             if (!saved.parse_error) {
                 for (int i = 0; i < 2; ++i)
                     g_offline_player_names[i] = saved.offline_player_names[i];
@@ -17497,7 +17494,7 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title) {
             if (g_psx_nameplate_provider->set_names)
                 g_psx_nameplate_provider->set_names(g_offline_player_names[0].c_str(),
                                                    g_offline_player_names[1].c_str());
-            g_nameplates_on = recomp_ui_psx_nameplates_init((dir / "assets").string().c_str()) != 0;
+            g_nameplates_on = recomp_ui_psx_nameplates_init((exe_dir_from_argv(argv0) / "assets").string().c_str()) != 0;
             if (g_nameplates_on) psx_host_overlay_set_draw_cb(ovl_draw, nullptr);
             else std::fprintf(stderr, "psxrecomp: player nameplates: OpenGL UI initialization failed\n");
         } else {
@@ -17537,8 +17534,8 @@ static void recomp_overlay_setup(const char* argv0, const std::string& title) {
     const std::filesystem::path dir = exe_dir_from_argv(argv0);
     g_ovl_name = title;
     g_ovl_argv0 = argv0 ? argv0 : "";
-    g_ovl_keybinds = (dir / "keybinds.ini").string();
-    g_ovl_config = (dir / "config.ini").string();
+    g_ovl_keybinds = player_file(argv0, "keybinds.ini").string();
+    g_ovl_config = player_file(argv0, "config.ini").string();
     g_ovl_assets = (dir / "assets").string();
     g_menu_host.assets_dir = g_ovl_assets.c_str();
     mh_refresh_snapshot();
@@ -17668,11 +17665,11 @@ static void host_pause_service(void) {
         if ((post.jogcon_force_feedback != 0) != (psx_jogcon_ffb_player_enabled() != 0)) {
             psx_jogcon_ffb_set_player_enabled(post.jogcon_force_feedback);
             const auto settings_path =
-                exe_dir_from_argv(g_ovl_argv0.c_str()) / "settings.toml";
+                player_file(g_ovl_argv0.c_str(), "settings.toml");
             PSXRecompV4::UserSettings us = PSXRecompV4::load_user_settings(settings_path);
             us.jogcon_force_feedback = post.jogcon_force_feedback != 0;
             us.has_jogcon_force_feedback = true;
-            (void)PSXRecompV4::save_user_settings(settings_path, us);
+            (void)PSXRecompV4::save_player_settings(settings_path, us);
         }
 #endif
     }
@@ -17809,6 +17806,15 @@ int main(int argc, char** argv) {
 #if defined(PSX_HAS_CODEGEN_SETUP_HOST)
     psx_game_codegen_forward_if_built(argc, argv);
 #endif
+
+    /* Before anything reads a setting or writes a report. */
+    {
+        const std::filesystem::path game_dir = exe_dir_from_argv(argv[0]);
+        PSXRecompV4::organize_player_files(game_dir);
+        std::error_code logs_ec;
+        if (std::filesystem::is_directory(game_dir / "logs", logs_ec))
+            psx_set_log_dir((game_dir / "logs").string().c_str());
+    }
 
     /* Install crash handlers early so they catch issues during init too.
      * Writes psx_last_run_report.json on signal/SEH/atexit/fail-fast. */
@@ -18130,7 +18136,7 @@ int main(int argc, char** argv) {
     if (game_config_path) {
         try {
             auto gc = PSXRecompV4::load_game_config(game_config_path);
-            quality_startup(gc, exe_dir_from_argv(argv[0]) / "settings.toml");
+            quality_startup(gc, player_file(argv[0], "settings.toml"));
             game_name = gc.name;
             game_id   = gc.id;
             game_region = gc.region;
@@ -18741,7 +18747,7 @@ int main(int argc, char** argv) {
     bool user_settings_has_renderer = false;
     {
         std::filesystem::path settings_path =
-            exe_dir_from_argv(argv[0]) / "settings.toml";
+            player_file(argv[0], "settings.toml");
 #if defined(RECOMP_LAUNCHER)
         g_lnch_settings_path = settings_path;
         g_overlay_settings_path = settings_path;
@@ -18951,13 +18957,22 @@ int main(int argc, char** argv) {
     }
 
 #if defined(PSX_GAME_TIME)
-    const auto game_time_path = psx_game_time::save_path(exe_dir_from_argv(argv[0]), game_id);
+    const auto game_time_path = psx_game_time::save_path(exe_dir_from_argv(argv[0]) / "saves", game_id);
     g_play_time_credits = "Tempo de jogo: " + psx_game_time::display(game_time_path, game_id);
 #endif
 
     /* A disc installed beside the executable wins over any remembered image, so
-     * a new version of the game asks for nothing. --disc still overrides. */
+     * a new version of the game asks for nothing. --disc still overrides when
+     * the game starts without the launcher being asked for. */
     bool needs_disc_install = false;
+    /* A front end that opens our launcher (--launcher --disc, RecompLauncher)
+     * offers the image to install from; it does not replace the installed disc. */
+    if (force_launcher && disc_override_path &&
+        std::any_of(g_disc_installs.begin(), g_disc_installs.end(),
+                    [](const PSXRecompV4::DiscInstallSpec& spec) { return spec.boot; })) {
+        resolved_disc = normalize_disc_path_for_launch(std::filesystem::path(disc_override_path));
+        disc_override_path = nullptr;
+    }
     for (const auto& spec : g_disc_installs) {
         if (!spec.boot || disc_override_path) continue;
         const std::filesystem::path root = exe_dir_from_argv(argv[0]);
@@ -19154,6 +19169,8 @@ int main(int argc, char** argv) {
      * psx_mod_set_* callbacks — is inert until this runs. */
     {
         std::string mod_error;
+        PSXRecompV4::mod_runtime_set_state_path(
+            PSXRecompV4::player_mods_state_path(exe_dir_from_argv(argv[0])));
         if (!PSXRecompV4::mod_runtime_initialize(
                 exe_dir_from_argv(argv[0]) / "mods", game_id,
                 game_entry_pc, text_guard_exe_path, &mod_error)) {
@@ -20281,7 +20298,7 @@ int main(int argc, char** argv) {
                 {
                     PSXRecompV4::UserSettings save = seed;
                     (void)quality_save_user_settings(
-                        exe_dir_from_argv(argv[0]) / "settings.toml", save);
+                        player_file(argv[0], "settings.toml"), save);
                 }
                 std::fprintf(stdout, "psxrecomp: launcher closed; exiting.\n");
                 if (overlay_init_thread.joinable())
@@ -20473,7 +20490,7 @@ int main(int argc, char** argv) {
                 {
                     PSXRecompV4::UserSettings save = seed;
                     (void)quality_save_user_settings(
-                        exe_dir_from_argv(argv[0]) / "settings.toml", save);
+                        player_file(argv[0], "settings.toml"), save);
                 }
             }
         }
@@ -21872,7 +21889,7 @@ session_reboot:
      * launcher edit made before config_path was wired still applies. */
     {
         namespace fs = std::filesystem;
-        const fs::path exe_cfg = exe_dir_from_argv(argv[0]) / "config.ini";
+        const fs::path exe_cfg = player_file(argv[0], "config.ini");
         std::error_code ec;
         if (fs::is_regular_file(exe_cfg, ec)) {
             host_keymap_load(exe_cfg.string().c_str());
@@ -22157,7 +22174,8 @@ session_reboot:
      * see exactly which targets led to the null PC. (CLAUDE.md ring-buffer
      * model: consume the always-on ring after the fact, not arm-and-time.) */
     {
-        FILE* tf = std::fopen("psx_cps_exit_trace.json", "wb");
+        char log_path[PSX_LOG_PATH_MAX];
+        FILE* tf = std::fopen(psx_log_path("psx_cps_exit_trace.json", log_path, sizeof(log_path)), "wb");
         if (tf) {
             std::fprintf(tf, "{\n  \"final_pc\": \"0x%08X\",\n  \"final_ra\": \"0x%08X\",\n"
                             "  \"final_sp\": \"0x%08X\",\n  \"fntrace_seq\": %llu,\n  \"tail\": [\n",
@@ -22494,12 +22512,12 @@ soft_return_lobby:
 #if defined(RECOMP_LAUNCHER_HAS_PLAYER_NAMEPLATES)
         if ((rui_rc == 0 || rui_rc == 1) && ls.player_nameplates != 0) {
             g_player_nameplates_enabled = ls.player_nameplates > 0;
-            const auto path = exe_dir_from_argv(argv[0]) / "settings.toml";
+            const auto path = player_file(argv[0], "settings.toml");
             auto us = PSXRecompV4::load_user_settings(path);
             if (!us.parse_error) {
                 us.player_nameplates = g_player_nameplates_enabled;
                 us.has_player_nameplates = true;
-                (void)PSXRecompV4::save_user_settings(path, us);
+                (void)PSXRecompV4::save_player_settings(path, us);
             }
         }
 #endif
@@ -22638,7 +22656,7 @@ soft_return_lobby:
              * the rest of settings.toml — merge into the on-disk file. */
             {
                 const auto settings_path =
-                    exe_dir_from_argv(argv[0]) / "settings.toml";
+                    player_file(argv[0], "settings.toml");
                 PSXRecompV4::UserSettings us =
                     PSXRecompV4::load_user_settings(settings_path);
                 const int un = std::min(PSX_MAX_PLAYERS,

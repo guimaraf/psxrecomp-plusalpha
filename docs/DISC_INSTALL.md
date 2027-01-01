@@ -19,6 +19,10 @@ also asks for it: the accepted `SCPH1001.BIN` is copied to `bios/SCPH1001.BIN`
 beside the executable and wins over any remembered path. Installed files are found
 where they are, so no `disc.cfg`, `bios.cfg` or `rom.cfg` is written for them.
 
+With `--launcher --disc <image>` (RecompLauncher), the image is the suggested
+source of the boot disc; a disc already installed is used as is. Without
+`--launcher`, `--disc` runs the given image directly.
+
 ## Folder
 
 | File | Content |

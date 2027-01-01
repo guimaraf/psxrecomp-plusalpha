@@ -1300,6 +1300,15 @@ if(BUILD_TESTING)
     target_link_libraries(disc_install_test PRIVATE chdr-static)
     add_test(NAME disc_install_test COMMAND disc_install_test)
 
+    # Files from earlier versions move to config/, saves/ and logs/.
+    add_executable(player_files_test
+        tests/test_player_files.cpp src/player_files.cpp
+        ../recompiler/src/config_loader.cpp ../recompiler/src/ps1_exe_parser.cpp)
+    target_compile_definitions(player_files_test PRIVATE FMT_HEADER_ONLY=1)
+    target_include_directories(player_files_test PRIVATE include ../recompiler/include
+        ../recompiler/src ../recompiler/lib/toml11 ../recompiler/lib/fmt/include)
+    add_test(NAME player_files_test COMMAND player_files_test)
+
     add_executable(text_xlate_fix_only_test
         tests/test_text_xlate_fix_only.cpp
         src/text_xlate.cpp

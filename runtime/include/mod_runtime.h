@@ -14,6 +14,9 @@ struct PsxLobbyMatchCaps;
 
 namespace PSXRecompV4 {
 
+/* Where the player's choices are stored; mods/state.toml when never set. Call
+ * before mod_runtime_initialize. */
+void mod_runtime_set_state_path(const std::filesystem::path& path);
 bool mod_runtime_initialize(const std::filesystem::path& root,
                             const std::string& game_id,
                             uint32_t game_entry_pc,
