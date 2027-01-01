@@ -884,6 +884,57 @@ int main() {
               "a resource default outside the package must be rejected");
     }
 
+    {
+        /* A file in the game folder (beside mods/) is used without a selection
+         * and when the selected file is gone. */
+        const fs::path game = root / "game-file";
+        const auto manifest = [&](const std::string& file) {
+            write_text(game / "mods/bundled/art.mod/1.0.0/manifest.toml",
+                       "format_version = 5\n"
+                       "id = \"art.mod\"\n"
+                       "version = \"1.0.0\"\n"
+                       "name = \"Art\"\n"
+                       "resolver = \"declarative\"\n"
+                       "[[target]]\n"
+                       "game_id = \"SLUS-TEST\"\n"
+                       "[[feature]]\n"
+                       "id = \"art\"\n"
+                       "name = \"Art\"\n"
+                       "default_enabled = true\n"
+                       "[[resource]]\n"
+                       "feature = \"art\"\n"
+                       "id = \"image\"\n"
+                       "label = \"Image\"\n"
+                       "default_game_file = \"" + file + "\"\n");
+        };
+        manifest("assets/art.png");
+        ModPackageManager art(game / "mods");
+        check(art.scan(&error), error.c_str());
+        check(art.scan_errors().empty(), "default_game_file must parse");
+        check(art.feature_resource_path("art.mod", "art", "image").empty(),
+              "a game file that does not exist leaves the resource unset");
+        check(art.resolve("SLUS-TEST").ok, "an optional resource without its file must not block launch");
+        const fs::path file = game / "assets/art.png";
+        write_text(file, "image");
+        check(art.feature_resource_path("art.mod", "art", "image") == file,
+              "an unselected resource must use the game file");
+        const ModResolution plan = art.resolve("SLUS-TEST");
+        check(plan.resources.size() == 1 && plan.resources[0].path == file,
+              "the game file must reach the plan");
+        write_text(game / "mine.png", "mine");
+        check(art.set_feature_resource_path("art.mod", "art", "image", game / "mine.png", &error),
+              error.c_str());
+        check(art.feature_resource_path("art.mod", "art", "image") == game / "mine.png",
+              "a selected file must win over the game file");
+        fs::remove(game / "mine.png", ec);
+        check(art.feature_resource_path("art.mod", "art", "image") == file,
+              "a selected file that is gone must fall back to the game file");
+        manifest("../outside.png");
+        check(art.scan(&error), error.c_str());
+        check(!art.scan_errors().empty(), "a game file outside the game folder must be rejected");
+        fs::remove_all(game, ec);
+    }
+
     write_text(root / "packages/parametric.mod/1.0.0/manifest.toml",
                "format_version = 3\n"
                "id = \"parametric.mod\"\n"

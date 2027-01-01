@@ -3,7 +3,7 @@ id = "psx.presentation.bezel"
 version = "1.0.0"
 name = "Bezel Artwork"
 author = "psxrecomp"
-description = "Draws user-selected artwork behind the game image in OpenGL letterbox or pillarbox margins. Disabled by default; with the feature off, margins remain the normal black clear."
+description = "Draws artwork behind the game image in OpenGL letterbox or pillarbox margins. Disabled by default; with the feature off, margins remain the normal black clear."
 resolver = "declarative"
 save_compatibility = "shared"
 
@@ -13,7 +13,7 @@ game_id = "*"
 [[feature]]
 id = "bezel"
 name = "Bezel Artwork"
-description = "Disabled by default. Select an image file to draw behind the game image whenever the selected aspect ratio leaves side or top/bottom margins. This is presentation-only and does not change guest rendering."
+description = "Disabled by default. Draws an image behind the game image whenever the selected aspect ratio leaves side or top/bottom margins. This is presentation-only and does not change guest rendering."
 group = "Visual"
 default_enabled = false
 
@@ -21,8 +21,9 @@ default_enabled = false
 feature = "bezel"
 id = "artwork"
 label = "Bezel image"
-description = "Select an image to draw behind the game frame in letterbox or pillarbox margins."
+description = "Uses assets/bezel.png in the game folder. Replace that file to change it, or select another image here."
 format = "file"
+default_game_file = "assets/bezel.png"
 file_patterns = "*.png,*.jpg,*.jpeg,*.bmp"
 file_description = "Image files"
 required = false

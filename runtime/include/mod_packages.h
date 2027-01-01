@@ -254,6 +254,9 @@ struct ModResource {
     // Package-relative path used when the player has not selected one (for
     // example a pack folder the package ships). A selection always wins.
     std::string default_path;
+    // File in the game folder used instead, so the player can swap it there
+    // ("assets/bezel.png"). Also replaces a selected file that is gone.
+    std::string default_game_file;
     // Name of the folder, beside the mods directory, where the player installed
     // this disc. An installed disc wins over a selected image, and the launcher
     // offers the installation instead of a file picker.
@@ -310,6 +313,8 @@ struct ModPackage {
     /* Set when an installed package of the same id shadows a bundled one. */
     bool shadows_bundled = false;
     std::filesystem::path root;
+    /* The folder that holds the mods directory. Set by scan(). */
+    std::filesystem::path game_dir;
     std::vector<ModTarget> targets;
     std::vector<ModRequirement> dependencies;
     std::vector<std::string> conflicts;

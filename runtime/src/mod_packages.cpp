@@ -888,14 +888,21 @@ fs::path effective_resource_path(const ModPackage& package,
                                  const std::string& id) {
     const ModFeature* feature = find_feature(package, feature_id);
     if (!feature || feature->legacy) return {};
+    fs::path chosen;
     const ModFeatureSelection* selected =
         find_feature_selection(package, selection, feature_id);
     if (selected) {
         const auto resource = selected->resources.find(id);
         if (resource != selected->resources.end() && !resource->second.empty())
-            return fs::u8path(resource->second);
+            chosen = fs::u8path(resource->second);
     }
     const ModResource* declared = find_resource(package, feature_id, id);
+    if (declared && !declared->default_game_file.empty() && !package.game_dir.empty()) {
+        std::error_code ec;
+        const fs::path file = package.game_dir / fs::u8path(declared->default_game_file);
+        if (!fs::is_regular_file(chosen, ec) && fs::is_regular_file(file, ec)) return file;
+    }
+    if (!chosen.empty()) return chosen;
     if (declared && !declared->default_path.empty() && !package.root.empty())
         return package_default_path(package, *declared);
     return {};
@@ -1968,6 +1975,14 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
                 resource.input_only = toml::find_or<bool>(v, "input_only", false);
                 resource.hidden = toml::find_or<bool>(v, "hidden", false);
                 resource.default_path = toml::find_or<std::string>(v, "default", "");
+                resource.default_game_file =
+                    toml::find_or<std::string>(v, "default_game_file", "");
+                if (!resource.default_game_file.empty() &&
+                    (!safe_archive_name(resource.default_game_file) ||
+                     resource.format != "file" || !resource.sha256.empty() ||
+                     resource.input_only || !resource.default_path.empty()))
+                    throw std::runtime_error(
+                        "default_game_file must be a safe relative path for a plain file");
                 resource.installed = toml::find_or<std::string>(v, "installed", "");
                 if (!resource.installed.empty() &&
                     (resource.format != "psx-disc" || resource.sha256.empty() ||
@@ -2786,6 +2801,7 @@ bool ModPackageManager::scan_root(const fs::path& packages_root,
                 continue;
             }
             package.origin = origin;
+            package.game_dir = root_.parent_path();
             if (origin == ModPackageOrigin::Installed) {
                 const auto existing = packages_.find(package.id);
                 package.shadows_bundled =

@@ -3,8 +3,9 @@
  *
  * The renderer primitive is generic, but artwork is an owner-selected resource.
  * A trusted plugin reads the path committed by the launcher and asks the runtime
- * to draw it behind the game image. With no selected path, the historical black
- * margins remain unchanged.
+ * to draw it behind the game image. Without a selection the path is
+ * assets/bezel.png in the game folder; when a title ships none, the historical
+ * black margins remain unchanged.
  */
 #include "mod_plugins.h"
 

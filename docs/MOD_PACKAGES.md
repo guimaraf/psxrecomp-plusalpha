@@ -907,6 +907,12 @@ resource's kind (folder or file) and its real path, symlinks resolved, stays
 inside the package; otherwise the resource is unset (a required one blocks
 launch).
 
+`default_game_file` names a file in the game folder instead (for example
+`default_game_file = "assets/bezel.png"`), so a player can change it by
+replacing the file. It is for plain `file` resources, cannot be combined with
+`default`, and follows the same path rules. It is also used when the selected
+file no longer exists, such as after the old version's folder is deleted.
+
 
 Format 8 adds engine-verified donor media to the same picker and state format:
 
