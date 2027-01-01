@@ -1104,6 +1104,16 @@ if(BUILD_TESTING)
             SKIP_REGULAR_EXPRESSION "^SKIP:")
     endif()
 
+    # The sampler must be stopped before exit() terminates its thread, or the
+    # exiting thread can stay suspended and the process never ends.
+    add_executable(host_sampler_test tests/test_host_sampler.c src/host_sampler.c)
+    target_include_directories(host_sampler_test PRIVATE include)
+    if(UNIX)
+        find_package(Threads REQUIRED)
+        target_link_libraries(host_sampler_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    endif()
+    add_test(NAME host_sampler_test COMMAND host_sampler_test)
+
     # #636 / PR #660: restore-vs-live IRQ delivery at the restore edge, over
     # the real scheduler (traps.c) and IRQ delivery (interrupts.c). Compiled
     # game, BIOS ROM, CPS continuation and interpreted resumes; no pending

@@ -17746,6 +17746,7 @@ static void host_pause_service(void) {
             psx_crash_trace_set_exit_origin("menu_relaunch");
             shutdown_runtime();
             std::fprintf(stderr, "psxrecomp: relaunching\n");
+            host_sampler_stop(); /* the relaunch leaves through _exit: no atexit handlers */
             psx_relaunch_self(g_main_argc, g_main_argv);
             std::fprintf(stderr, "psxrecomp: relaunch failed (%s)\n", std::strerror(errno));
             std::exit(0); /* relaunch failed: leave rather than run torn down */
