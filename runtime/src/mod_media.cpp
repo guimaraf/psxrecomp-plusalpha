@@ -1,11 +1,13 @@
 #include "mod_media.h"
 #include "cue_sheet.h"
+#include "disc_folder.h"
 #include "host_file_identity.h"
 #include "iso_reader.h"
 #include "psx_sha256.h"
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -172,5 +174,122 @@ bool load_mod_media(const std::filesystem::path& path,
         if (error) *error = e.what();
         return false;
     }
+}
+
+namespace {
+constexpr uint64_t kMaxVolumeFileBytes = 64ull * 1024 * 1024;
+
+std::string upper(std::string text) {
+    for (char& c : text) c = (char)std::toupper((unsigned char)c);
+    return text;
+}
+
+class FolderVolume final : public ModDiscVolume {
+public:
+    bool open(const std::filesystem::path& map, std::string* error) {
+        if (!reader_.open(map, error)) return false;
+        const auto& entries = reader_.folder().entries;
+        for (size_t i = 0; i < entries.size(); ++i)
+            if (entries[i].kind != DiscFolderEntry::Kind::System)
+                index_.emplace(upper(entries[i].path), i);
+        return true;
+    }
+    uint64_t size() const override { return uint64_t(reader_.folder().sectors) * 2048u; }
+    bool file(const std::string& path, const uint8_t** bytes, uint64_t* size) override {
+        const std::string key = upper(path);
+        std::lock_guard<std::mutex> lock(mutex_);
+        auto cached = files_.find(key);
+        if (cached == files_.end()) {
+            const auto found = index_.find(key);
+            if (found == index_.end()) return false;
+            const DiscFolderEntry& e = reader_.folder().entries[found->second];
+            const uint64_t length = e.kind == DiscFolderEntry::Kind::Data
+                ? e.bytes : uint64_t(e.count) * 2048u;
+            if (length > kMaxVolumeFileBytes) return false;
+            std::vector<uint8_t> data(size_t(e.count) * 2048u);
+            for (uint32_t i = 0; i < e.count; ++i)
+                if (!reader_.read_user(e.lba + i, data.data() + size_t(i) * 2048u)) return false;
+            data.resize(size_t(length));
+            cached = files_.emplace(key, std::move(data)).first;
+        }
+        *bytes = cached->second.data();
+        *size = cached->second.size();
+        return true;
+    }
+private:
+    std::mutex mutex_;
+    DiscFolderReader reader_;
+    std::map<std::string, size_t> index_;
+    std::map<std::string, std::vector<uint8_t>> files_;   /* node-based: stable bytes */
+};
+
+std::mutex volume_mutex;
+std::map<std::string, std::weak_ptr<ModDiscVolume>> volumes;
+} // namespace
+
+bool open_mod_disc_volume(const std::filesystem::path& map, uint64_t expected_size,
+                          const std::string& expected_sha256,
+                          std::shared_ptr<ModDiscVolume>& volume, std::string* error) {
+    volume.reset();
+    if (error) error->clear();
+    try {
+        DiscFolder folder;
+        std::string why;
+        if (check_disc_folder(map, folder, &why) == DiscFolderCheck::Damaged)
+            throw std::runtime_error("installed disc is damaged (" + why +
+                                     "); install it again from the launcher");
+        if (folder.data_sha256 != expected_sha256 ||
+            uint64_t(folder.sectors) * 2048u != expected_size)
+            throw std::runtime_error("the installed disc is not the one this mod needs");
+        const std::string key = map.u8string() + '\n' + folder.stamp();
+        std::lock_guard<std::mutex> lock(volume_mutex);
+        for (auto it = volumes.begin(); it != volumes.end();)
+            it = it->second.expired() ? volumes.erase(it) : std::next(it);
+        if (const auto found = volumes.find(key); found != volumes.end())
+            if ((volume = found->second.lock())) return true;
+        auto opened = std::make_shared<FolderVolume>();
+        if (!opened->open(map, &why)) throw std::runtime_error(why);
+        volume = std::move(opened);
+        volumes[key] = volume;
+        return true;
+    } catch (const std::exception& e) {
+        volume.reset();
+        if (error) *error = e.what();
+        return false;
+    }
+}
+
+bool find_mod_media_file(const std::vector<uint8_t>& image, const std::string& path,
+                         const uint8_t** bytes, uint64_t* size) {
+    if (image.size() < 17u * 2048u || std::memcmp(image.data() + 16u * 2048u + 1, "CD001", 5))
+        return false;
+    const uint8_t* record = image.data() + 16u * 2048u + 156;
+    uint64_t lba = le32(record + 2), length = le32(record + 10);
+    std::string rest = upper(path);
+    while (!rest.empty()) {
+        const size_t slash = rest.find('/');
+        const std::string name = rest.substr(0, slash);
+        rest = slash == std::string::npos ? std::string() : rest.substr(slash + 1);
+        const uint64_t end = lba * 2048u + length;
+        if (name.empty() || end > image.size()) return false;
+        bool found = false;
+        for (uint64_t at = lba * 2048u; !found && at + 34 <= end;) {
+            const uint8_t* r = image.data() + at;
+            if (!r[0]) { at = (at / 2048u + 1) * 2048u; continue; }
+            if (r[0] < 33 + r[32] || at + r[0] > end) return false;
+            std::string entry(reinterpret_cast<const char*>(r + 33), r[32]);
+            if (upper(entry.substr(0, entry.find(';'))) == name) {
+                lba = le32(r + 2);
+                length = le32(r + 10);
+                found = true;
+            }
+            at += r[0];
+        }
+        if (!found) return false;
+    }
+    if (lba * 2048u + length > image.size()) return false;
+    *bytes = image.data() + lba * 2048u;
+    *size = length;
+    return true;
 }
 } // namespace PSXRecompV4

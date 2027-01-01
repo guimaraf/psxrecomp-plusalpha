@@ -1290,6 +1290,16 @@ if(BUILD_TESTING)
     target_link_libraries(mod_media_test PRIVATE chdr-static)
     add_test(NAME mod_media_test COMMAND mod_media_test)
 
+    # A disc installed as a folder is the same disc to every reader.
+    add_executable(disc_install_test
+        tests/test_disc_install.cpp src/disc_install.cpp src/disc_identity.cpp
+        src/disc_path.cpp src/mod_media.cpp src/iso_reader.cpp src/cue_sheet.cpp
+        src/crc32.c src/psx_sha256.c)
+    target_include_directories(disc_install_test PRIVATE include ../recompiler/include
+        ../recompiler/lib/toml11)
+    target_link_libraries(disc_install_test PRIVATE chdr-static)
+    add_test(NAME disc_install_test COMMAND disc_install_test)
+
     add_executable(text_xlate_fix_only_test
         tests/test_text_xlate_fix_only.cpp
         src/text_xlate.cpp

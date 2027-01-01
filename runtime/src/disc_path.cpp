@@ -4,6 +4,7 @@
 #include "host_path.h"
 
 #include "cue_sheet.h"
+#include "disc_folder.h"
 
 #include <system_error>
 #include <vector>
@@ -126,6 +127,13 @@ DiscPathResolution resolve_disc_path(const fs::path& picked) {
     // CHD is already a complete image + table of contents. It must not be
     // upgraded to a same-stem cue or treated as that cue's raw payload.
     if (is_chd(r.picked)) return r;
+
+    // An installed disc folder carries the complete image and its layout, so it
+    // satisfies every policy that asks for the full cue sheet.
+    if (is_disc_folder_map(r.picked)) {
+        r.from_cue = true;
+        return r;
+    }
 
     if (is_cue(r.picked)) {
         const CueSheet sheet = parse_cue_sheet(r.picked);

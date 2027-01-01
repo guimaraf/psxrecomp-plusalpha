@@ -12,6 +12,8 @@
 
 namespace PSXRecompV4 {
 
+class ModDiscVolume;
+
 /* How finished a feature is, and therefore who is allowed to see it.
  *
  * Stable ships and is offered to everyone. Experimental ships, badged, and is
@@ -252,6 +254,10 @@ struct ModResource {
     // Package-relative path used when the player has not selected one (for
     // example a pack folder the package ships). A selection always wins.
     std::string default_path;
+    // Name of the folder, beside the mods directory, where the player installed
+    // this disc. An installed disc wins over a selected image, and the launcher
+    // offers the installation instead of a file picker.
+    std::string installed;
 };
 
 struct ModDerivedDisc {
@@ -411,6 +417,9 @@ struct ModResolution {
         std::string format;
         std::string sha256;
         std::shared_ptr<const std::vector<uint8_t>> bytes;
+        // An installed "psx-disc": same verified identity, read file by file.
+        std::shared_ptr<ModDiscVolume> volume;
+        uint64_t verified_size() const;   // canonical bytes; 0 when unverified
     };
     std::vector<Resource> resources;
     struct Diagnostic {
@@ -530,6 +539,9 @@ public:
     std::string feature_option_value(const std::string& package_id,
                                      const std::string& feature_id,
                                      const std::string& option_id) const;
+    // disc.map of the folder this resource's disc is installed in; empty when
+    // the resource declares none or the player has not installed it.
+    std::filesystem::path installed_disc_map(const ModResource& resource) const;
     std::filesystem::path feature_resource_path(
         const std::string& package_id,
         const std::string& feature_id,

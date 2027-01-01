@@ -1,7 +1,9 @@
 #include "mod_packages.h"
+#include "disc_folder.h"
 #include "psx_sha256.h"
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -712,6 +714,63 @@ int main() {
         fs::remove(copy_path, ec);
         check(!shared.resolve("SLUS-TEST").ok,
               "a missing donor still rejects the package that selected it");
+    }
+
+    /* A disc installed beside the mods directory serves every package that
+     * names it, with the identity of the image it came from. */
+    {
+        const fs::path game = root / "installed-disc";
+        const fs::path mods_root = game / "mods";
+        constexpr uint32_t sectors = 20;
+        std::vector<uint8_t> user(sectors * 2048u, 0x31), raw(sectors * 2352u);
+        const size_t pvd = 16 * 2048;
+        std::fill_n(user.begin() + pvd, 2048, uint8_t(0));
+        user[pvd] = 1; std::copy_n("CD001", 5, user.begin() + pvd + 1); user[pvd + 6] = 1;
+        user[pvd + 80] = sectors; user[pvd + 87] = sectors; user[pvd + 129] = 8; user[pvd + 130] = 8;
+        for (uint32_t i = 0; i < sectors; ++i)
+            disc_folder_form1_sector(i, false, user.data() + i * 2048u, raw.data() + i * 2352u);
+        fs::create_directories(mods_root, ec);
+        const auto spill = [](const fs::path& path, const std::vector<uint8_t>& bytes) {
+            fs::create_directories(path.parent_path());
+            std::ofstream(path, std::ios::binary).write(
+                reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        };
+        spill(game / "image.bin", raw);
+        ModPackageManager discs(mods_root);
+        for (const char* id : {"disc.a", "disc.b"})
+            write_text(mods_root / "packages" / id / "1.0.0/manifest.toml",
+                       std::string("format_version = 8\nid = \"") + id +
+                           "\"\nversion = \"1.0.0\"\nname = \"Disc\"\nresolver = \"declarative\"\n"
+                           "[[target]]\ngame_id = \"SLUS-TEST\"\n[[feature]]\nid = \"use\"\nname = \"Use\"\n"
+                           "[[resource]]\nfeature = \"use\"\nid = \"disc\"\nlabel = \"Disc\"\n"
+                           "format = \"psx-disc\"\ninstalled = \"ex9\"\nsize = " +
+                           std::to_string(user.size()) + "\nsha256 = \"" + sha256_hex(user) + "\"\n");
+        check(discs.scan(&error), error.c_str());
+        check(discs.scan_errors().empty(), "installed manifests parse");
+        for (const char* id : {"disc.a", "disc.b"})
+            check(discs.set_feature_enabled(id, "use", true, &error), error.c_str());
+        check(discs.resolve("SLUS-TEST").resources.empty(), "nothing installed and nothing selected: no disc");
+        for (const char* id : {"disc.a", "disc.b"})
+            check(discs.set_feature_resource_path(id, "use", "disc", game / "image.bin", &error), error.c_str());
+        const ModResolution image = discs.resolve("SLUS-TEST");
+        check(image.ok && image.resources.size() == 2 && image.resources[0].bytes,
+              "a selected image still works without an install");
+        spill(game / "ex9/disc.sys", raw);
+        const std::string map = "PSXDISC 1\nsectors 20\ncrc32 0\nraw_sha256 " + sha256_hex(raw) +
+                                              "\ndata_sha256 " + sha256_hex(user) + "\nS 0 20 0\nend\n";
+        spill(game / "ex9/disc.map", std::vector<uint8_t>(map.begin(), map.end()));
+        const ModResolution installed = discs.resolve("SLUS-TEST");
+        check(installed.ok && installed.resources.size() == 2 && !installed.resources[0].bytes &&
+                  installed.resources[0].volume &&
+                  installed.resources[0].volume == installed.resources[1].volume &&
+                  installed.resources[0].path == game / "ex9/disc.map",
+              "the installed disc wins and is shared by both packages");
+        check(installed.fingerprint == image.fingerprint, "image and install keep one online identity");
+        raw[2352 * 3 + 100] ^= 1;
+        spill(game / "ex9/disc.sys", raw);
+        fs::last_write_time(game / "ex9/disc.sys", fs::file_time_type::clock::now() + std::chrono::seconds(5));
+        const ModResolution damaged = discs.resolve("SLUS-TEST");
+        check(!damaged.ok, "a damaged install is refused, not replaced by the old selection");
     }
 
     /* A package-relative default supplies a required folder the package

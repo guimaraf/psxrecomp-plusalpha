@@ -96,6 +96,10 @@ bool mod_runtime_read_disc_file_sectors(const std::string& path, uint32_t max_by
                                         uint32_t& size, std::string* error = nullptr);
 
 #if defined(RECOMP_LAUNCHER)
+/* Whether an enabled feature uses the disc installed in `folder`, and the image
+ * the player had selected for it before installations existed (may be empty). */
+bool mod_runtime_wants_installed_disc(const std::string& folder,
+                                      std::filesystem::path* selected_image = nullptr);
 const ::RecompLauncherCModProvider* mod_runtime_launcher_provider();
 /* [runtime] hide_hidden_mod_features: the launcher never presents a hidden
  * feature (recomp-ui RecompLauncherCModProvider::hide_hidden_features). */

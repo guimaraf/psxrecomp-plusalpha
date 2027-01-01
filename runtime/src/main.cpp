@@ -137,6 +137,8 @@ extern "C" uint32_t g_guest_last_store_addr, g_guest_last_store_val;
 #include "gpu_timeline.h"
 #include "crc32.h"
 #include "disc_identity.h"
+#include "disc_folder.h"
+#include "disc_install.h"
 #include "sbi_setup.h"
 #include "disc_path.h"
 #include "iso_reader.h"      /* text-image guard: extract the boot EXE from the disc */
@@ -3023,7 +3025,36 @@ static std::filesystem::path anchor_on_exe_dir(const char* argv0,
     return PSXRecompV4::host_resolve(exe_dir_from_argv(argv0), p);
 }
 
+/* Discs this title installs as folders beside the executable (game.toml
+ * [[install_disc]]). The required BIOS is installed with them, as
+ * bios/SCPH1001.BIN. The sources are the files last played from, offered as
+ * the default pick. */
+static std::vector<PSXRecompV4::DiscInstallSpec> g_disc_installs;
+static std::filesystem::path g_disc_install_boot_source;
+static std::filesystem::path g_bios_install_source;
+
+static std::filesystem::path bios_install_target(const char* argv0) {
+    return exe_dir_from_argv(argv0) / "bios" / "SCPH1001.BIN";
+}
+
+/* What the player installed for a sidecar's role; empty when not installed. */
+static std::filesystem::path installed_path_for(const char* argv0, const std::string& filename) {
+    if (g_disc_installs.empty()) return {};
+    std::error_code ec;
+    if (filename == "bios.cfg") {
+        const auto bios = bios_install_target(argv0);
+        return std::filesystem::is_regular_file(bios, ec) ? bios : std::filesystem::path();
+    }
+    if (filename == "disc.cfg")
+        for (const auto& spec : g_disc_installs)
+            if (spec.boot && PSXRecompV4::disc_install_state(exe_dir_from_argv(argv0), spec) ==
+                                 PSXRecompV4::DiscInstallState::Ready)
+                return PSXRecompV4::disc_install_map(exe_dir_from_argv(argv0), spec.folder);
+    return {};
+}
+
 static std::filesystem::path read_cached_path(const char* argv0, const char* filename) {
+    if (auto installed = installed_path_for(argv0, filename); !installed.empty()) return installed;
     std::ifstream f(sidecar_cfg_path(argv0, filename));
     if (!f.is_open()) return {};
     std::string line;
@@ -3037,6 +3068,8 @@ static std::filesystem::path read_cached_path(const char* argv0, const char* fil
 
 static void write_cached_path(const char* argv0, const char* filename,
                               const std::filesystem::path& path) {
+    /* Installed files are found where they are; nothing to remember. */
+    if (!installed_path_for(argv0, filename).empty()) return;
     std::ofstream f(sidecar_cfg_path(argv0, filename), std::ios::trunc);
     // Relative inside the game folder so a moved portable folder still works;
     // read_cached_path anchors relative paths on the exe directory.
@@ -11239,6 +11272,102 @@ namespace {
         return 1;
     }
 
+#if defined(RECOMP_LAUNCHER_HAS_DISC_INSTALL)
+    /* Row 0 is the BIOS when the title has no bundled one; the discs follow. */
+    int ae_install_bios_rows() { return !g_disc_installs.empty() && !s_openbios_allowed ? 1 : 0; }
+
+    int ae_disc_install_get(int index, RecompLauncherCDiscInstall* out) {
+        if (!out) return 0;
+        if (index == 0 && ae_install_bios_rows()) {
+            const auto target = bios_install_target(g_lnch_argv0 ? g_lnch_argv0 : "");
+            std::error_code ec;
+            const bool present = std::filesystem::is_regular_file(target, ec);
+            std::snprintf(out->name, sizeof(out->name), "PlayStation BIOS");
+            std::snprintf(out->note, sizeof(out->note), "Your SCPH1001.BIN file, 512 KB.");
+            if (!g_bios_install_source.empty() && retail_bios_file_ok(g_bios_install_source))
+                std::snprintf(out->source, sizeof(out->source), "%s",
+                              g_bios_install_source.string().c_str());
+            out->state = !present ? RECOMP_DISC_MISSING :
+                         retail_bios_file_ok(target) ? RECOMP_DISC_INSTALLED : RECOMP_DISC_DAMAGED;
+            if (out->state == RECOMP_DISC_DAMAGED)
+                std::snprintf(out->detail, sizeof(out->detail),
+                              "bios/SCPH1001.BIN is not the supported BIOS.");
+            out->required = out->bios = 1;
+            return 1;
+        }
+        index -= ae_install_bios_rows();
+        if (index < 0 || index >= (int)g_disc_installs.size()) return 0;
+        const auto& spec = g_disc_installs[(size_t)index];
+        std::string detail;
+        const auto state = PSXRecompV4::disc_install_state(
+            exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : ""), spec, &detail);
+        std::filesystem::path source;
+        const bool wanted = PSXRecompV4::mod_runtime_wants_installed_disc(spec.folder, &source);
+        if (spec.boot) source = g_disc_install_boot_source;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(source, ec)) source.clear();
+        std::snprintf(out->name, sizeof(out->name), "%s", spec.name.c_str());
+        std::snprintf(out->note, sizeof(out->note), "%s", spec.note.c_str());
+        std::snprintf(out->source, sizeof(out->source), "%s", source.string().c_str());
+        std::snprintf(out->detail, sizeof(out->detail), "%s", detail.c_str());
+        out->state = state == PSXRecompV4::DiscInstallState::Ready ? RECOMP_DISC_INSTALLED :
+                     state == PSXRecompV4::DiscInstallState::Damaged ? RECOMP_DISC_DAMAGED :
+                                                                       RECOMP_DISC_MISSING;
+        out->required = spec.required ? 1 : 0;
+        out->boot = spec.boot ? 1 : 0;
+        out->wanted = wanted ? 1 : 0;
+        return 1;
+    }
+    int ae_disc_install_run(int index, const char* source, char* out_path, size_t out_cap,
+                            char* err_msg, size_t err_cap,
+                            RecompLauncherCPrepareProgressFn on_progress, void* progress_ctx) {
+        if (!source || !out_path || !out_cap) return 0;
+        if (index == 0 && ae_install_bios_rows()) {
+            namespace fs = std::filesystem;
+            const fs::path target = bios_install_target(g_lnch_argv0 ? g_lnch_argv0 : "");
+            const fs::path partial = fs::path(target).concat(".installing");
+            std::error_code ec;
+            const char* problem = nullptr;
+            if (!retail_bios_file_ok(source)) {
+                problem = "This is not the SCPH1001.BIN BIOS this game needs.";
+            } else if (fs::equivalent(source, target, ec)) {
+                /* Already in place. */
+            } else {
+                fs::create_directories(target.parent_path(), ec);
+                fs::copy_file(source, partial, fs::copy_options::overwrite_existing, ec);
+                if (!ec && retail_bios_file_ok(partial)) fs::rename(partial, target, ec);
+                else if (!ec) ec = std::make_error_code(std::errc::io_error);
+                if (ec) problem = "The BIOS could not be copied to the bios folder.";
+                std::error_code cleanup;
+                fs::remove(partial, cleanup);
+            }
+            if (problem) {
+                if (err_msg && err_cap) std::snprintf(err_msg, err_cap, "%s", problem);
+                return 0;
+            }
+            if (on_progress) on_progress(progress_ctx, 1.0f, "Installed");
+            std::snprintf(out_path, out_cap, "%s", target.string().c_str());
+            return 1;
+        }
+        index -= ae_install_bios_rows();
+        if (index < 0 || index >= (int)g_disc_installs.size()) return 0;
+        const auto& spec = g_disc_installs[(size_t)index];
+        const auto root = exe_dir_from_argv(g_lnch_argv0 ? g_lnch_argv0 : "");
+        std::string error;
+        if (!PSXRecompV4::install_disc(source, root, spec,
+                [&](float pct, const char* message) {
+                    if (on_progress) on_progress(progress_ctx, pct, message);
+                    return true;
+                }, &error)) {
+            if (err_msg && err_cap) std::snprintf(err_msg, err_cap, "%s", error.c_str());
+            return 0;
+        }
+        std::snprintf(out_path, out_cap, "%s",
+                      PSXRecompV4::disc_install_map(root, spec.folder).string().c_str());
+        return 1;
+    }
+#endif
+
     int ae_prepare_disc(const char* source_path, char* out_disc_path, size_t out_cap,
                         char* err_msg, size_t err_cap) {
         if (!source_path || !source_path[0] || !out_disc_path || out_cap == 0) return 0;
@@ -16875,6 +17004,13 @@ namespace {
 #if defined(RECOMP_LAUNCHER_HAS_SBI_STATUS)
         gi->import_sbi = ae_import_sbi;
 #endif
+#if defined(RECOMP_LAUNCHER_HAS_DISC_INSTALL)
+        gi->num_disc_installs = (int)g_disc_installs.size() + ae_install_bios_rows();
+        /* settings.toml and the installed folders hold everything. */
+        gi->host_persists_paths = g_disc_installs.empty() ? 0 : 1;
+        gi->disc_install_get = ae_disc_install_get;
+        gi->disc_install_run = ae_disc_install_run;
+#endif
         gi->memcard_inspect = ae_memcard_inspect;
         gi->mods = PSXRecompV4::mod_runtime_launcher_provider();
         gi->bios_verify = ae_bios_verify;
@@ -18054,6 +18190,12 @@ int main(int argc, char** argv) {
                     gc.netplay_required_disc_fps[i];
             }
             if (!gc.discs.empty()) resolved_disc = gc.discs.front();
+            {
+                std::string install_error;
+                if (!PSXRecompV4::load_disc_install_specs(game_config_path, g_disc_installs,
+                                                          &install_error))
+                    launcher_warning("Disc installation unavailable", install_error);
+            }
             if (gc.runtime.has_memcard_dir)  memcard_dir   = gc.runtime.memcard_dir;
             if (gc.runtime.has_window_title) window_title  = gc.runtime.window_title;
             if (gc.runtime.has_debug_port)   debug_port    = gc.runtime.debug_port;
@@ -18813,6 +18955,39 @@ int main(int argc, char** argv) {
     g_play_time_credits = "Tempo de jogo: " + psx_game_time::display(game_time_path, game_id);
 #endif
 
+    /* A disc installed beside the executable wins over any remembered image, so
+     * a new version of the game asks for nothing. --disc still overrides. */
+    bool needs_disc_install = false;
+    for (const auto& spec : g_disc_installs) {
+        if (!spec.boot || disc_override_path) continue;
+        const std::filesystem::path root = exe_dir_from_argv(argv[0]);
+        /* The configured default may name a file this machine never had. */
+        std::error_code exists_ec;
+        const auto state = PSXRecompV4::disc_install_state(root, spec);
+        /* Settings name the folder itself after an install. Unless it is Ready
+         * it is neither something to boot nor an image to install from. */
+        if (PSXRecompV4::is_disc_folder_map(resolved_disc)) resolved_disc.clear();
+        if (!std::filesystem::exists(resolved_disc, exists_ec))
+            resolved_disc = resolve_persisted_disc_path(read_cached_path(argv[0], "disc.cfg"), root);
+        if (!std::filesystem::exists(resolved_disc, exists_ec) ||
+            PSXRecompV4::is_disc_folder_map(resolved_disc)) resolved_disc.clear();
+        g_disc_install_boot_source = resolved_disc;
+        if (state == PSXRecompV4::DiscInstallState::Ready)
+            resolved_disc = PSXRecompV4::disc_install_map(root, spec.folder);
+        else
+            needs_disc_install = spec.required;
+    }
+    if (!g_disc_installs.empty() && !s_openbios_allowed && !bios_from_cli) {
+        const std::filesystem::path bios = installed_path_for(argv[0], "bios.cfg");
+        if (!bios.empty()) {
+            settings_bios_storage = bios.string();
+            bios_path = settings_bios_storage.c_str();
+            bios_explicit = true;
+        } else if (!disc_override_path) {
+            needs_disc_install = true;
+        }
+    }
+
     /* lock_mode: the game supports exactly ONE pad type (e.g. X4 / Tomba 2 are
      * digital-only — X4's pre-DualShock libpad silently discards input from a
      * pad answering id 0x73). The launcher hides its selector for such games,
@@ -19227,8 +19402,8 @@ int main(int argc, char** argv) {
         const char *gm_why = "";
         if (psx_game_mode_detect(&gm_env, &gm_why) && !g_headless && !g_hidden_window) {
             std::error_code gm_ec;
-            const bool disc_ready = disc_override_path ||
-                (!resolved_disc.empty() && std::filesystem::exists(resolved_disc, gm_ec));
+            const bool disc_ready = disc_override_path || (!needs_disc_install &&
+                !resolved_disc.empty() && std::filesystem::exists(resolved_disc, gm_ec));
             if (disc_ready && !force_launcher) force_no_launcher = true;
             /* Borderless (gamescope owns the display mode), this run only:
              * set after the launcher would have seeded it, so a desktop
@@ -19241,7 +19416,8 @@ int main(int argc, char** argv) {
     }
     const bool want_launcher =
         force_launcher ||
-        (!std::getenv("PSX_NO_LAUNCHER") && !force_no_launcher && !skip_launcher_setting);
+        (!std::getenv("PSX_NO_LAUNCHER") && !force_no_launcher &&
+         (!skip_launcher_setting || needs_disc_install));
     if (want_launcher) {
         launcher_boot_timing_mark("host:before_sdl_init");
     /* Per-monitor DPI awareness, BEFORE any SDL_Init.
@@ -19401,6 +19577,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
+            g_bios_install_source = seed.has_bios_path ? seed.bios_path : std::filesystem::path();
             if (!resolved_disc.empty())    { seed.disc_path = resolved_disc; seed.has_disc_path = true; }
             seed.memcard_dir = memcard_dir;          seed.has_memcard_dir = true;
             seed.memcard1_enabled = memcard1_enabled; seed.has_memcard1_enabled = true;

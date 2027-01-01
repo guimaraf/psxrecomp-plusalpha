@@ -4,6 +4,8 @@
 
 #include "disc_path.h"
 #include "host_file_identity.h"
+#include "disc_folder.h"
+#include "mod_media.h"
 #include "iso_reader.h"
 #include "mod_packages.h"
 #include "mod_plugins.h"
@@ -499,6 +501,13 @@ bool sha256_file(const std::filesystem::path& path, std::string& out,
     std::string extension = resolved.mount.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
         [](unsigned char c) { return (char)std::tolower(c); });
+    if (is_disc_folder_map(resolved.mount)) {
+        DiscFolder folder;
+        if (check_disc_folder(resolved.mount, folder, error) == DiscFolderCheck::Damaged)
+            return false;
+        out = folder.raw_sha256;
+        return true;
+    }
     if (extension == ".chd") {
         psx_sha256_ctx hash;
         psx_sha256_init(&hash);
@@ -660,7 +669,7 @@ bool sha256_disc_range(const std::filesystem::path& image,
     std::string extension = image.extension().string();
     std::transform(extension.begin(), extension.end(), extension.begin(),
         [](unsigned char c) { return (char)std::tolower(c); });
-    if (extension == ".chd") {
+    if (extension == ".chd" || is_disc_folder_map(image)) {
         PS1::ISOReader disc;
         if (!disc.Open(image.string())) {
             if (error) *error = "cannot open stock CHD range: " + image.string();
@@ -889,6 +898,11 @@ bool materialize_derived_disc(RuntimeMods& s, const ModResolution& plan,
         if (error) *error =
             "this mod needs the trusted xdelta3 decoder, but it is missing: " +
             decoder.string();
+        return false;
+    }
+    if (is_disc_folder_map(s.disc_path)) {
+        if (error) *error = "this mod rebuilds the disc image and cannot use an installed "
+                            "disc folder; start with the original image instead";
         return false;
     }
     const std::filesystem::path source = raw_image_path(s.disc_path, error);
@@ -1267,6 +1281,17 @@ int provider_feature_resource_get(void*, const char* package_id,
         copy_text(out->description, sizeof(out->description),
                   resource.description);
         copy_text(out->path, sizeof(out->path), path.u8string());
+        if (!resource.installed.empty()) {
+            /* The disc comes from the launcher's installation, never from a
+             * picker here: one install serves every mod and every update. */
+            const bool ready = !state().manager.installed_disc_map(resource).empty();
+            out->path[0] = '\0';
+            copy_text(out->status, sizeof(out->status), ready ? "Installed" : "Not installed");
+            out->required = resource.required ? 1 : 0;
+            out->verified = ready ? 1 : 0;
+            copy_text(out->format, sizeof(out->format), "installed");
+            return 1;
+        }
         copy_text(out->status, sizeof(out->status),
                   path.empty() ? "Not selected" :
                       (verified ? "Selected" : "Selected path is missing"));
@@ -2025,7 +2050,7 @@ static std::string& session_plan_fp() {
 static bool netplay_resources_verified(const ModResolution& plan,
                                        std::string* error = nullptr) {
     for (const auto& resource : plan.resources) {
-        if (resource.bytes && resource.sha256.size() == 64) continue;
+        if (resource.verified_size() && resource.sha256.size() == 64) continue;
         if (error) *error = resource.package_id + "/" + resource.feature_id +
             ": netplay requires a verified size and SHA-256 for resource " +
             resource.id;
@@ -2475,6 +2500,31 @@ const std::filesystem::path& mod_runtime_effective_disc_path() {
 }
 
 #if defined(RECOMP_LAUNCHER)
+bool mod_runtime_wants_installed_disc(const std::string& folder,
+                                      std::filesystem::path* selected_image) {
+    if (selected_image) selected_image->clear();
+    bool wanted = false;
+    const auto& manager = state().manager;
+    for (const auto& [id, versions] : manager.packages()) {
+        (void)versions;
+        const ModPackage* package = manager.selected_package(id);
+        if (!package) continue;
+        for (const ModResource& resource : package->resources) {
+            if (resource.installed != folder) continue;
+            wanted |= manager.feature_enabled(id, resource.feature_id);
+            const auto selection = manager.selections().find(id);
+            if (!selected_image || !selected_image->empty() ||
+                selection == manager.selections().end()) continue;
+            const auto feature = selection->second.features.find(resource.feature_id);
+            if (feature == selection->second.features.end()) continue;
+            const auto path = feature->second.resources.find(resource.id);
+            if (path != feature->second.resources.end())
+                *selected_image = std::filesystem::u8path(path->second);
+        }
+    }
+    return wanted;
+}
+
 const RecompLauncherCModProvider* mod_runtime_launcher_provider() {
 #if defined(RECOMP_LAUNCHER_HAS_WORKER_MOD_COMMIT) && defined(PSX_LAUNCHER_MOD_COMMIT_WORKER_SAFE)
     provider.commit_worker_safe = 1;
@@ -3152,6 +3202,27 @@ extern "C" int psx_mod_current_resource_bytes(const char* resource_id,
             return 1;
         }
     }
+    return 0;
+}
+
+extern "C" int psx_mod_current_resource_file(const char* resource_id, const char* path,
+                                              const uint8_t** bytes, uint64_t* size) {
+    using namespace PSXRecompV4;
+    if (bytes) *bytes = nullptr;
+    if (size) *size = 0;
+    if (!resource_id || !*resource_id || !path || !*path || !bytes || !size) return 0;
+    const auto& s = state();
+    if (!s.initialized || !s.plan.ok || !s.current_plugin) return 0;
+    try {
+        for (const auto& resource : s.plan.resources) {
+            if (resource.package_id != s.current_plugin->package_id ||
+                resource.feature_id != s.current_plugin->feature_id ||
+                resource.id != resource_id || resource.format != "psx-disc") continue;
+            if (resource.volume) return resource.volume->file(path, bytes, size) ? 1 : 0;
+            return resource.bytes &&
+                   find_mod_media_file(*resource.bytes, path, bytes, size) ? 1 : 0;
+        }
+    } catch (...) {}
     return 0;
 }
 

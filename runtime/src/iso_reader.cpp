@@ -1,5 +1,6 @@
 #include "iso_reader.h"
 #include "cue_sheet.h"
+#include "disc_folder.h"
 #include <libchdr/cdrom.h>
 #include <libchdr/chd.h>
 #include <filesystem>
@@ -313,6 +314,22 @@ bool ISOReader::Open(const std::string& filename) {
         return true;
     }
 
+    if (PSXRecompV4::is_disc_folder_map(std::filesystem::path(filename))) {
+        auto folder = std::make_unique<PSXRecompV4::DiscFolderReader>();
+        if (!folder->open(std::filesystem::path(filename))) return false;
+        tracks_.push_back(CDTrack{1, false, 0, 0});
+        disc_sector_count_ = folder->folder().sectors;
+        bin_path_ = filename;
+        folder_ = std::move(folder);
+        is_open_ = true;
+        if (!ParseVolumeDescriptor()) {
+            volume_id_.clear();
+            root_dir_.lba = 0;
+            root_dir_.size = 0;
+        }
+        return true;
+    }
+
     // Ordered list of BINARY files backing the disc. A bare .bin/.iso is a
     // single-entry list; a .cue contributes one entry per FILE line (redump
     // multi-track dumps ship one file per track).
@@ -495,6 +512,7 @@ bool ISOReader::FirstFileIsRaw(const std::string& path, bool* raw) {
 
 void ISOReader::Close() {
     chd_.reset();
+    folder_.reset();
     for (BinSegment& seg : segments_) {
         if (seg.file.is_open()) {
             seg.file.close();
@@ -611,6 +629,7 @@ bool ISOReader::ReadSector(uint32_t lba, uint8_t* buffer) {
         std::memcpy(buffer, raw + offset, SECTOR_SIZE);
         return true;
     }
+    if (folder_) return folder_->read_user(lba, buffer);
 
     const BinSpan* span = SpanForLBA(lba);
     if (!span) {
@@ -667,6 +686,7 @@ bool ISOReader::ReadRawSector(uint32_t lba, uint8_t* buffer) {
     }
 
     if (chd_) return read_chd_raw(*chd_, lba, buffer, nullptr);
+    if (folder_) return folder_->read_raw(lba, buffer);
 
     const BinSpan* span = SpanForLBA(lba);
     if (!span) {

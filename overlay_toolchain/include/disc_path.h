@@ -14,6 +14,7 @@
 //   picked a raw .bin/.iso/.img/.car owned by a cue -> mount that cue
 //   picked a raw .bin/.iso/.img/.car with no cue    -> mount it directly
 //   picked a .chd                                  -> mount it directly (TOC embedded)
+//   picked an installed folder's disc.map          -> mount it directly (whole disc)
 //
 // Preferring the cue matters beyond tidiness: the cue is the only place the
 // CD-DA track layout lives. Silently swapping a cue for its same-named .bin

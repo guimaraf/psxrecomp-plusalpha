@@ -958,6 +958,19 @@ CUE names) to keep the same host file identity, including change time; hosts
 that cannot vouch for that identity read and verify the media again. The runtime
 keeps no media of its own: bytes are freed with the last plan that uses them.
 
+A title can let players install their discs as folders (`[[install_disc]]` in
+`game.toml`, `runtime/include/disc_install.h`). A verified `psx-disc` resource
+with `installed = "<folder>"` then uses that installation, found beside the
+`mods` directory, instead of asking for an image. The installed disc wins over a
+saved selection, the launcher shows its state in place of a file picker, and the
+manifest's `size` and `sha256` keep their meaning, so an image and an
+installation have the same online identity. No in-memory image exists for an
+installed disc: plugins read files with
+`psx_mod_current_resource_file(id, "DIR/NAME.EXT", &bytes, &size)`, which serves
+both forms. Files are loaded when first requested and stay valid like the
+snapshot above. Disc extents and overlays that need the whole image are not
+served from `psx_mod_current_resource_bytes`.
+
 An activation callback can mount a slice of its verified resource for native CD
 streaming with `psx_mod_append_disc_extent(id, byte_offset, sector_count, &lba)`.
 The slice contains 2336-byte Mode-2 sectors beginning at the duplicated XA

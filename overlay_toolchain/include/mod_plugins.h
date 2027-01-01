@@ -428,6 +428,15 @@ int psx_mod_reload_hd_texture_pack(void);
 int psx_mod_current_resource_bytes(const char* resource_id,
                                    const uint8_t** bytes, uint64_t* size);
 
+/* One file ("PL/P16X.PAC", case-insensitive) of a verified "psx-disc" resource,
+ * whether the player installed the disc as a folder or selected an image. The
+ * bytes are the file's user data, immutable, and live as long as the pointer
+ * above. Same ownership rules; 0 when the resource or the file is missing. An
+ * installed disc has no in-memory image, so psx_mod_current_resource_bytes and
+ * psx_mod_append_disc_extent do not serve it: disc files come from here. */
+int psx_mod_current_resource_file(const char* resource_id, const char* path,
+                                  const uint8_t** bytes, uint64_t* size);
+
 /* Append raw Mode-2 sectors (2336 bytes, starting with the XA subheader)
  * from a verified resource owned by this activation callback. Returns their
  * native CD LBA in first_lba. Registration is deterministic, append-only and

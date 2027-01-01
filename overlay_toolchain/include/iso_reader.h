@@ -8,6 +8,8 @@
 #include <unordered_map>
 #include <vector>
 
+namespace PSXRecompV4 { class DiscFolderReader; }
+
 /**
  * ISO/BIN/CUE Reader for PS1 CD-ROM images
  * Session 24-25 - Validation-first approach
@@ -103,7 +105,8 @@ public:
 
     /**
      * Open an ISO/BIN file for reading
-     * @param filename Path to .iso, .bin, .img, .car, .cue, or .chd file
+     * @param filename Path to .iso, .bin, .img, .car, .cue, or .chd file,
+     *                 or the disc.map of an installed disc folder
      * @return true if opened successfully, false otherwise
      */
     bool Open(const std::string& filename);
@@ -265,6 +268,7 @@ private:
     std::vector<BinSpan> spans_;        // disc layout over segments_ + cue gaps
     uint32_t disc_sector_count_ = 0;    // BIN/CUE: end of the last span
     std::unique_ptr<CHDState> chd_; // present only for a directly mounted CHD
+    std::unique_ptr<PSXRecompV4::DiscFolderReader> folder_; // installed disc folder
     std::unordered_map<uint32_t, std::array<uint8_t, 12>> subq_replacements_;
 };
 

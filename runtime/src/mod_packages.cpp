@@ -3,6 +3,7 @@
 
 #include "crc32.h"
 #include "mod_plugins.h"
+#include "disc_folder.h"
 #include "mod_media.h"
 #include "psx_sha256.h"
 #include "toml.hpp"
@@ -772,8 +773,8 @@ std::string canonical_resolution(const std::vector<const ModPackage*>& ordered,
     for (const ModResolution::Resource& resource : resources) {
         out << "resource:" << resource.package_id << ':' << resource.feature_id
             << ':' << resource.id << '=';
-        if (resource.bytes)
-            out << resource.format << ':' << resource.bytes->size() << ':'
+        if (resource.verified_size())
+            out << resource.format << ':' << resource.verified_size() << ':'
                 << resource.sha256;
         else
             out << resource.path.u8string();
@@ -1474,6 +1475,10 @@ bool mod_register_media_preparer(const std::string& id, ModMediaPreparer callbac
     return valid_id(id) && callback && media_preparers().emplace(id, MediaPreparer{std::move(callback), std::move(cache_probe)}).second;
 }
 
+uint64_t ModResolution::Resource::verified_size() const {
+    return bytes ? bytes->size() : volume ? volume->size() : 0;
+}
+
 bool mod_register_builtin_resolver(const std::string& id, ModBuiltinResolver resolver) {
     if (!valid_id(id) || !resolver) return false;
     return builtin_resolvers().emplace(id, std::move(resolver)).second;
@@ -1963,6 +1968,13 @@ bool ModPackageManager::read_manifest(const fs::path& path, ModPackage& out,
                 resource.input_only = toml::find_or<bool>(v, "input_only", false);
                 resource.hidden = toml::find_or<bool>(v, "hidden", false);
                 resource.default_path = toml::find_or<std::string>(v, "default", "");
+                resource.installed = toml::find_or<std::string>(v, "installed", "");
+                if (!resource.installed.empty() &&
+                    (resource.format != "psx-disc" || resource.sha256.empty() ||
+                     resource.input_only || !resource.shared_source.empty() ||
+                     !valid_id(resource.installed)))
+                    throw std::runtime_error(
+                        "installed requires a verified psx-disc resource and a folder id");
                 if (!resource.default_path.empty() &&
                     (!safe_archive_name(resource.default_path) ||
                      !resource.sha256.empty() || resource.input_only ||
@@ -3355,11 +3367,22 @@ fs::path ModPackageManager::feature_resource_path(
         }
         return {};
     }
+    if (resource) {
+        const auto map = installed_disc_map(*resource);
+        if (!map.empty()) return map;
+    }
     const auto found = selections_.find(package_id);
     const ModSelection blank;
     return effective_resource_path(
         *package, found == selections_.end() ? blank : found->second,
         feature_id, resource_id);
+}
+
+fs::path ModPackageManager::installed_disc_map(const ModResource& resource) const {
+    if (resource.installed.empty()) return {};
+    const fs::path map = root_.parent_path() / resource.installed / kDiscFolderMap;
+    std::error_code ec;
+    return fs::is_regular_file(map, ec) ? map : fs::path();
 }
 
 std::map<std::string, ModSelection> ModPackageManager::effective_selections(
@@ -3687,7 +3710,9 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
         auto load_resource = [&](const ModResource& resource,
                                  std::shared_ptr<const std::vector<uint8_t>>& bytes,
                                  std::string& reason) {
-            const fs::path path=effective_resource_path(*package,selected,resource.feature_id,resource.id);
+            const fs::path installed=installed_disc_map(resource);
+            const fs::path path=!installed.empty() ? installed :
+                effective_resource_path(*package,selected,resource.feature_id,resource.id);
             const ResourceKey key{path,resource.format,resource.size,resource.sha256};
             const auto found=resource_snapshots.find(key);
             if(found!=resource_snapshots.end()) { bytes=found->second; return true; }
@@ -4024,7 +4049,8 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
             if (!feature ||
                 !is_feature_enabled(*package, selected, *feature))
                 continue;
-            const fs::path path = effective_resource_path(
+            const fs::path installed = installed_disc_map(resource);
+            const fs::path path = !installed.empty() ? installed : effective_resource_path(
                 *package, selected, resource.feature_id, resource.id);
             if (path.empty()) {
                 if (resource.required) {
@@ -4044,7 +4070,11 @@ ModResolution ModPackageManager::resolve(const std::string& game_id,
             resolved.sha256 = resource.sha256;
             if (!resource.sha256.empty()) {
                 std::string media_error;
-                if (!load_resource(resource, resolved.bytes, media_error)) {
+                const bool loaded = installed.empty()
+                    ? load_resource(resource, resolved.bytes, media_error)
+                    : open_mod_disc_volume(installed, resource.size, resource.sha256,
+                                           resolved.volume, &media_error);
+                if (!loaded) {
                     result.errors.push_back(package->id + "/" + resource.feature_id +
                                             ": " + resource.id + ": " + media_error);
                     continue;

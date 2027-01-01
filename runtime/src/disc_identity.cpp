@@ -5,6 +5,7 @@
 // which is what real .bin/.cue and .iso dumps use respectively).
 
 #include "disc_identity.h"
+#include "disc_folder.h"
 
 #include "crc32.h"
 #include "disc_path.h"
@@ -250,9 +251,11 @@ DiscIdentity identify_disc(const fs::path& path,
 
     const fs::path data_path = resolved.data;
     PS1::ISOReader disc;
-    if (is_chd_path(resolved.mount)) {
+    const bool installed = is_disc_folder_map(resolved.mount);
+    if (installed || is_chd_path(resolved.mount)) {
         if (!disc.Open(resolved.mount.string())) {
-            v.detail = "Could not open or decode the CHD disc image.";
+            v.detail = installed ? "The installed disc folder is incomplete. Install the disc again."
+                                 : "Could not open or decode the CHD disc image.";
             return v;
         }
         v.opened = true;
@@ -263,7 +266,7 @@ DiscIdentity identify_disc(const fs::path& path,
         }
         if (!v.has_header) {
             v.detail =
-                "No ISO9660 CD001 header was found in the CHD data track.";
+                "No ISO9660 CD001 header was found in the disc's data track.";
             v.region = region_from_serial(expected_serial);
             return v;
         }
@@ -302,13 +305,19 @@ DiscIdentity identify_disc(const fs::path& path,
                      v.detected_serial == serial_id);
             }
         } else {
-            v.detail = "The CHD header is present, but its data track could not be scanned.";
+            v.detail = "The disc header is present, but its data track could not be scanned.";
         }
         v.region = region_from_serial(
             !v.detected_serial.empty() ? v.detected_serial : expected_serial);
         if (compute_crc) {
-            v.crc_computed = crc32_chd(disc, v.crc);
-            if (!v.crc_computed) {
+            DiscFolder folder;
+            v.crc_computed = installed
+                ? check_disc_folder(resolved.mount, folder, &v.detail) != DiscFolderCheck::Damaged
+                : crc32_chd(disc, v.crc);
+            if (installed && v.crc_computed) v.crc = folder.raw_crc32;
+            if (!v.crc_computed && installed) {
+                v.opened = false;   /* v.detail names what changed */
+            } else if (!v.crc_computed) {
                 v.detail = "The CHD opened, but a raw sector could not be decoded.";
             } else if (has_expected_crc) {
                 v.crc_matches = v.crc == expected_crc;
